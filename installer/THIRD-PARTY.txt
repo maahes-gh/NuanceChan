@@ -1,0 +1,19 @@
+NuanceChan
+  Copyright (C) 2026 Maahes
+  License: GNU General Public License version 3 (NuanceChan.txt)
+
+NuanceChanは次のソフトウェアを使っています。ライセンスの全文はこのフォルダーにあります。
+
+Qt 6.8.3 (Core, Gui, Widgets, Svg, Concurrent)
+  Copyright (C) The Qt Company Ltd. and other contributors.
+  License: GNU Lesser General Public License version 3 (lgpl-3.0.txt, gpl-3.0.txt)
+  Source:  https://download.qt.io/archive/qt/6.8/6.8.3/
+  ライブラリーは変更を加えていない独立したDLLです。互換性のあるものに差し替えられます。
+
+Microsoft Visual C++ Runtime
+  Copyright (c) Microsoft Corporation. Distributed under the Microsoft Visual
+  Studio license terms for redistributable code.
+
+Inno Setup made the installer.
+  Copyright (C) 1997-2026 Jordan Russell. Portions Copyright (C) 2000-2026 Martijn Laan.
+  https://jrsoftware.org/
