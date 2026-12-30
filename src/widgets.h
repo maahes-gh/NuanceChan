@@ -32,7 +32,7 @@ class Choice : public QComboBox {
 
 class Check : public QCheckBox {
   public:
-    explicit Check(const QString &text);
+    explicit Check(const QString &text, bool checked = false);
     QSize sizeHint() const override;
 
   protected:
@@ -49,23 +49,33 @@ class FileCard : public QPushButton {
     FileCard(Shape shape, const QString &title, const QString &invitation);
     void invite();
     void show(const QString &file, const QString &detail);
-    void showProblem(const QString &file);
+    bool hasFile() const { return !file.isEmpty(); }
+    void showProblem();
+    void work(const QString &name, const QString &about, double part); // a file is being made
+    bool isWorking() const { return working; }
     void setWanted(bool on); // a file that fits is being dragged over the window
+    QPushButton *addButton(const QString &text); // in the upper right corner
     QSize sizeHint() const override { return {320, 96}; }
 
   protected:
     void paintEvent(QPaintEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
   private:
     void describe();
+    void setWorking(bool on);
     Shape shape;
     QString title, invitation, file, detail;
     bool problem = false;
     bool keyboard = false; // the focus came by key and needs a frame
-    Motion wanted, taken;
+    bool working = false;
+    QPushButton *corner = nullptr;
+    Motion wanted, taken, progress;
 };
+
+void announce(QWidget *widget); // to a screen reader
 
 // Shows how the window looked before and opens a hole in it, from one point on.
 class Curtain : public QWidget {

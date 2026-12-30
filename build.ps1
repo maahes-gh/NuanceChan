@@ -26,12 +26,23 @@ try {
     ctest --test-dir "$OutDir/build" -C Release --parallel 4 --output-on-failure
     if ($LASTEXITCODE) { throw 'テストに失敗しました。' }
     if ($Package -or $Installer) {
-        $app = "$OutDir/app"
-        if (Test-Path -LiteralPath $app) { Remove-Item -LiteralPath $app -Recurse -Force }
+        $app = Join-Path $OutDir 'app'
+        if (Test-Path -LiteralPath $app) {
+            $old = Get-Item -LiteralPath $app -Force
+            if (($old.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                !(Test-Path -LiteralPath "$app/NuanceChan.exe" -PathType Leaf)) {
+                throw "既存のappフォルダーを確認できません。-OutDirに別の出力先を指定してください。"
+            }
+            Remove-Item -LiteralPath $old.FullName -Recurse -Force
+        }
         cmake --install "$OutDir/build" --config Release --prefix $app
         if ($LASTEXITCODE) { throw 'コピーに失敗しました。' }
-        & "$QtDir/bin/windeployqt.exe" --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-opengl-sw --skip-plugin-types generic,iconengines,networkinformation,tls "$app/NuanceChan.exe"
+        & "$QtDir/bin/windeployqt.exe" --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-opengl-sw --skip-plugin-types generic,iconengines,networkinformation --include-plugins qschannelbackend --exclude-plugins qopensslbackend,qcertonlybackend "$app/NuanceChan.exe"
         if ($LASTEXITCODE) { throw 'Qtの配置に失敗しました。' }
+        foreach ($file in 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'platforms/qwindows.dll',
+                          'Qt6Network.dll', 'tls/qschannelbackend.dll') {
+            if (!(Test-Path -LiteralPath "$app/$file")) { throw "配布に必要な $file が見つかりません。" }
+        }
         # Visual C++ランタイムも並べて置き、開発環境のないPCでも起動できるようにする。
         $runtime = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
         if (!$runtime) { throw 'Visual C++ランタイムが見つかりません。' }
@@ -41,9 +52,13 @@ try {
         $inno = @($InnoSetup, "$PSScriptRoot/out/inno/ISCC.exe", "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe",
             "$env:LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
         if (!$inno) { throw 'Inno Setup 6が見つかりません。https://jrsoftware.org/isdl.php から入手してください。' }
-        $version = [regex]::Match((Get-Content CMakeLists.txt -Raw), 'project\(\S+ VERSION ([\d.]+)').Groups[1].Value
+        $version = (Get-Item -LiteralPath "$app/NuanceChan.exe").VersionInfo.ProductVersion
+        if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'アプリのバージョンを読み取れません。' }
         & $inno /Qp "/DVersion=$version" "/DOut=$OutDir" installer/NuanceChan.iss
         if ($LASTEXITCODE) { throw 'インストーラーを作成できませんでした。' }
+        $setup = "NuanceChan-$version-Setup.exe"
+        $hash = (Get-FileHash -LiteralPath "$OutDir/$setup" -Algorithm SHA256).Hash
+        "$hash  $setup" | Set-Content -LiteralPath "$OutDir/$setup.sha256" -Encoding ascii
     }
 } finally {
     $env:Path = $previousPath

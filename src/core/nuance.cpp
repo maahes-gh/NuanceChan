@@ -8,12 +8,12 @@ namespace nuance {
 using std::size_t;
 
 namespace {
-double at(std::vector<double> values, double share) {
+double median(std::vector<double> &values) {
     if (values.empty())
         return 0;
-    const auto place = values.begin() + static_cast<std::ptrdiff_t>(share * static_cast<double>(values.size() - 1));
+    const auto place = values.begin() + static_cast<std::ptrdiff_t>(values.size() / 2);
     std::ranges::nth_element(values, place);
-    return *place;
+    return values.size() % 2 ? *place : (*std::max_element(values.begin(), place) + *place) / 2;
 }
 
 void report(const Score &score, const Performance &performance, Result &r) {
@@ -30,19 +30,34 @@ void report(const Score &score, const Performance &performance, Result &r) {
         m.velocity += velocity;
         ++m.matched;
     }
-    std::vector<double> time(r.measures.size());
-    std::vector<int> turns(r.measures.size());
-    for (size_t t = 0; t < a.order.size(); ++t) {
-        const auto m = static_cast<size_t>(a.order[t]);
-        time[m] += a.timeAt(a.starts[t + 1]) - a.timeAt(a.starts[t]);
-        ++turns[m];
-    }
+    std::vector<bool> played(r.measures.size());
+    for (int m : a.order)
+        played[static_cast<size_t>(m)] = true;
+    size_t mark = 0;
     for (size_t i = 0; i < r.measures.size(); ++i) {
         auto &m = r.measures[i];
         if (m.matched)
             m.velocity /= m.matched;
-        if (turns[i] && time[i] > 0)
-            m.bpm = 60 * score.measures[i].length.beats() * turns[i] / time[i];
+        if (!played[i] || r.tempos.empty())
+            continue;
+        // Average the time spent at each written tempo. Keep the extremes as
+        // well: a fast and a slow eighth can cancel in the bar average.
+        const auto &bar = score.measures[i];
+        auto tick = bar.tick;
+        const auto end = bar.tick + bar.length;
+        double seconds = 0;
+        while (tick < end) {
+            while (mark + 1 < r.tempos.size() && r.tempos[mark + 1].tick <= tick)
+                ++mark;
+            const auto next = mark + 1 < r.tempos.size() ? std::min(end, r.tempos[mark + 1].tick) : end;
+            const double bpm = r.tempos[mark].bpm;
+            m.slow = m.slow ? std::min(m.slow, bpm) : bpm;
+            m.fast = std::max(m.fast, bpm);
+            seconds += (next - tick).beats() * 60 / bpm;
+            tick = next;
+        }
+        if (seconds > 0)
+            m.bpm = 60 * bar.length.beats() / seconds;
     }
     r.strikes = static_cast<int>(a.strikes.size());
     r.matched = a.matched();
@@ -68,7 +83,7 @@ class Writer {
     std::string run();
 
   private:
-    void mute(int element);
+    void zero(int element, const std::string &property);
     void silence();
     void velocities();
     void put(Fraction tick, int part, bool atEnd, const std::string &text);
@@ -87,19 +102,19 @@ class Writer {
 const std::string mark = "<visible>0</visible><color r=\"" + std::to_string(markColor[0]) + "\" g=\"" +
                          std::to_string(markColor[1]) + "\" b=\"" + std::to_string(markColor[2]) + "\" a=\"255\"/>";
 
-void Writer::mute(int element) {
+void Writer::zero(int element, const std::string &property) {
     const auto &d = s.document;
     const auto &e = d[element];
-    if (const int play = d.child(element, "play"); play >= 0)
-        edits.replace(d[play].begin, d[play].end, "<play>0</play>");
-    else if (e.innerBegin == e.end) // <Fermata/>
-        edits.replace(e.begin, e.end, "<" + std::string(e.name) + "><play>0</play></" + std::string(e.name) + ">");
+    const auto text = "<" + property + ">0</" + property + ">";
+    if (const int old = d.child(element, property); old >= 0)
+        edits.replace(d[old].begin, d[old].end, text);
+    else if (e.innerBegin == e.end) // Keep attributes when expanding a self-closing symbol.
+        edits.replace(e.end - 2, e.end, ">" + text + "</" + std::string(e.name) + ">");
     else
-        edits.insert(e.innerBegin, "<play>0</play>");
+        edits.insert(e.innerBegin, text);
 }
 
 void Writer::silence() {
-    const auto &d = s.document;
     for (const auto &symbol : s.symbols) {
         // Percussion gets no new velocities and keeps its marks.
         const bool concerned = symbol.part >= 0 && (o.part < 0 ? !s.parts[static_cast<size_t>(symbol.part)].drums
@@ -107,24 +122,20 @@ void Writer::silence() {
         switch (symbol.kind) {
         case Symbol::Dynamics:
             if (o.velocity && concerned)
-                mute(symbol.element);
+                zero(symbol.element, "play");
             break;
         case Symbol::Pedal:
             if (r.writesPedal && concerned)
-                mute(symbol.element);
+                zero(symbol.element, "play");
             break;
         case Symbol::Tempo:
         case Symbol::Fermata:
             if (o.tempo)
-                mute(symbol.element);
+                zero(symbol.element, "play");
             break;
         case Symbol::Pause: // has no switch of its own, but a length
-            if (!o.tempo)
-                break;
-            if (const int pause = d.child(symbol.element, "pause"); pause >= 0)
-                edits.replace(d[pause].begin, d[pause].end, "<pause>0</pause>");
-            else
-                edits.insert(d[symbol.element].innerBegin, "<pause>0</pause>");
+            if (o.tempo)
+                zero(symbol.element, "pause");
             break;
         }
     }
@@ -216,13 +227,17 @@ std::string Writer::run() {
 } // namespace
 
 Result analyse(const Score &score, const Performance &performance, const Options &options) {
+    return interpret(score, performance, options, align(score, performance, options.part));
+}
+
+Result interpret(const Score &score, const Performance &performance, const Options &options, Alignment alignment) {
     Result r;
-    r.alignment = align(score, performance, options.part);
+    r.alignment = std::move(alignment);
     r.velocities = fitVelocities(score, performance, r.alignment, options.firstTimeOnly);
     auto fit = fitTempo(score, performance, r.alignment, options.tolerance, options.firstTimeOnly);
     r.tempos = std::move(fit.marks);
-    r.typicalError = at(fit.errors, .5);
-    r.largestError = at(fit.errors, 1);
+    r.typicalError = median(fit.errors);
+    r.largestError = fit.errors.empty() ? 0 : std::ranges::max(fit.errors);
     r.writesPedal = options.pedal == Options::Pedals::Always ||
                     (options.pedal == Options::Pedals::WhenPlayed && performance.hasPedal);
     if (r.writesPedal)

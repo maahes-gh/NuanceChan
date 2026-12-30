@@ -7,7 +7,7 @@
 #include <QPainterPath>
 #include <cmath>
 
-bool Column::poor() const { return played && strikes >= 4 && matched < strikes * .6; }
+bool Column::poor() const { return played && strikes >= 4 && fraction() < .6; }
 
 Chart::Chart(QWidget *parent)
     : QWidget(parent), unfold(this, 1, [this] { update(); }), fade(this, 1, [this] { update(); }) {
@@ -17,8 +17,9 @@ Chart::Chart(QWidget *parent)
     setAccessibleName("演奏のテンポとベロシティ");
 }
 
-void Chart::setBars(std::vector<Column> next) {
-    const bool same = before.size() == next.size() && bars.size() == next.size();
+void Chart::setBars(std::vector<Column> next, int tempoMarks) {
+    marks = tempoMarks;
+    const bool same = bars.size() == next.size();
     double bpm = 0, loudness = 0, heard = 0, count = 0;
     double low = 1e9, high = 0;
     for (const auto &b : next)
@@ -27,17 +28,25 @@ void Chart::setBars(std::vector<Column> next) {
             loudness += b.velocity * b.matched;
             heard += b.matched;
             ++count;
-            low = qMin(low, b.bpm);
-            high = qMax(high, b.bpm);
+            low = qMin(low, b.slow);
+            high = qMax(high, b.fast);
         }
     if (!count)
         return;
-    if (same) { // other settings: from the shape that is there
-        before = bars;
+    if (same) { // When settings change mid-animation, start at the visible curve.
+        for (std::size_t i = 0; i < bars.size(); ++i) {
+            const double progress = grown(i, Row::Tempo);
+            for (auto field : {&Column::bpm, &Column::slow, &Column::fast})
+                bars[i].*field = std::lerp(before[i].*field, bars[i].*field, progress);
+            const double velocityProgress = grown(i, Row::Velocity);
+            for (auto field : {&Column::velocity, &Column::soft, &Column::loud})
+                bars[i].*field = std::lerp(before[i].*field, bars[i].*field, velocityProgress);
+        }
+        before = std::move(bars);
     } else { // a new song: from a flat line, the way the score was typed in
         before = next;
         for (auto &b : before) {
-            b.bpm = bpm / count;
+            b.bpm = b.slow = b.fast = bpm / count;
             b.velocity = b.soft = b.loud = loudness / qMax(1., heard);
             b.matched = 0;
         }
@@ -48,6 +57,8 @@ void Chart::setBars(std::vector<Column> next) {
     message.clear();
     problem = false;
     point(-1);
+    setAccessibleName(marks ? QString("テンポ記号%1個、ベロシティと照合結果").arg(marks)
+                            : "テンポの試算(保存しません)、ベロシティと照合結果");
     setAccessibleDescription("左右の矢印キーで小節を選べます。");
     fade.go(1, 200, Ease::Enter);
     unfold.set(0);
@@ -60,6 +71,7 @@ void Chart::clear(const QString &text, bool bad) {
     message = text;
     problem = bad;
     pointed = -1;
+    setAccessibleName("照合結果");
     setAccessibleDescription(text);
     fade.go(1, 200, Ease::Enter);
 }
@@ -81,10 +93,13 @@ Chart::Scale Chart::scaleFor(double low, double high) {
 }
 
 // The measures rise one after the other, from the left to the right.
-double Chart::grown(std::size_t bar) const {
+double Chart::grown(std::size_t bar, Row row) const {
     static const auto curve = easing(Ease::Unfold);
     const double late = bars.size() > 1 ? double(bar) / double(bars.size() - 1) : 0;
-    return curve.valueForProgress(std::clamp(unfold.now() * 1.7 - late * .7, 0., 1.));
+    // Each row follows the preceding one by 60 ms on a new song, 30 ms on
+    // a settings change. The last bar still settles within the same duration.
+    const double delay = (460 * late + 60 * static_cast<int>(row)) / 1400;
+    return curve.valueForProgress(std::clamp((unfold.now() - delay) * 1400 / 820, 0., 1.));
 }
 
 double Chart::x(double bar) const { return plot.left() + plot.width() * bar / double(bars.size()); }
@@ -95,8 +110,8 @@ void Chart::point(int bar) {
     if (bar == pointed)
         return;
     pointed = bar;
-    if (bar >= 0)
-        setAccessibleDescription(describe(bars[size_t(bar)]).join("、"));
+    if (!bars.empty())
+        setAccessibleDescription(bar >= 0 ? describe(bars[size_t(bar)]).join("、") : "左右の矢印キーで小節を選べます。");
     update();
 }
 
@@ -110,12 +125,14 @@ void Chart::mouseMoveEvent(QMouseEvent *event) {
 void Chart::leaveEvent(QEvent *) { point(-1); }
 void Chart::focusInEvent(QFocusEvent *event) {
     keyboard = event->reason() != Qt::MouseFocusReason;
+    update();
     QWidget::focusInEvent(event);
 }
 
 void Chart::focusOutEvent(QFocusEvent *event) {
     keyboard = false;
     point(-1);
+    update();
     QWidget::focusOutEvent(event);
 }
 
@@ -135,7 +152,7 @@ QStringList Chart::describe(const Column &b) {
     QStringList lines{QString("%1小節").arg(b.number)};
     if (!b.played)
         return lines << "演奏に含まれていません";
-    lines << QString("テンポ %1").arg(qRound(b.bpm));
+    lines << QString("テンポ %1 (%2～%3 BPM)").arg(qRound(b.bpm)).arg(qRound(b.slow)).arg(qRound(b.fast));
     if (b.matched)
         lines << QString("ベロシティ %1 (%2～%3)").arg(qRound(b.velocity)).arg(qRound(b.soft)).arg(qRound(b.loud));
     if (b.strikes)
@@ -161,7 +178,8 @@ void Chart::paintEvent(QPaintEvent *) {
     const QRectF top(plot.left(), plot.top() + 20, plot.width(), height * .55);
     const QRectF middle(plot.left(), top.bottom() + gap, plot.width(), height * .45);
     const QRectF bottom(plot.left(), middle.bottom() + gap, plot.width(), strip);
-    paintPanel(p, top, "テンポ (1分間の四分音符)", tempo);
+    paintPanel(p, top, marks ? QString("テンポ (BPM)　折れ線は平均、縦線は小節内の幅　　テンポ記号 %1個").arg(marks)
+                             : "テンポの試算 (BPM)　楽譜のテンポをそのまま使います", tempo);
     paintTempo(p, top);
     paintPanel(p, middle, "ベロシティ (線は平均、帯は幅)", velocity);
     paintVelocity(p, middle);
@@ -203,7 +221,7 @@ void Chart::paintPanel(QPainter &p, const QRectF &area, const QString &title, co
     p.drawText(QRectF(area.left(), area.top() - 22, area.width(), 18), Qt::AlignLeft | Qt::AlignVCenter, title);
     font.setPixelSize(11);
     p.setFont(font);
-    if (scale.high <= 1) // the strip at the bottom needs no numbers
+    if (scale.high <= 1 || area.height() <= 0) // the strip at the bottom needs no numbers
         return;
     double step = scale.step; // fewer lines when the window is small
     while (area.height() * step / (scale.high - scale.low) < 18)
@@ -220,18 +238,24 @@ void Chart::paintPanel(QPainter &p, const QRectF &area, const QString &title, co
     }
 }
 
-static double between(double a, double b, double share) { return a + (b - a) * share; }
-
 void Chart::paintTempo(QPainter &p, const QRectF &area) {
     QPainterPath path;
     bool open = false;
+    p.setClipRect(area.adjusted(-2, -4, 2, 4));
+    auto range = theme().data;
+    range.setAlpha(204);
+    p.setPen(QPen(range, 1.5, Qt::SolidLine, Qt::RoundCap));
     for (std::size_t i = 0; i < bars.size(); ++i) {
         if (!bars[i].played) {
             open = false;
             continue;
         }
-        const QPointF at(x(double(i) + .5),
-                         level(area, between(before[i].bpm, bars[i].bpm, grown(i)), tempo.low, tempo.high));
+        const double share = grown(i, Row::Tempo);
+        const auto y = [&](double Column::*value) {
+            return level(area, std::lerp(before[i].*value, bars[i].*value, share), tempo.low, tempo.high);
+        };
+        const QPointF at(x(double(i) + .5), y(&Column::bpm));
+        p.drawLine(QPointF(at.x(), y(&Column::slow)), QPointF(at.x(), y(&Column::fast)));
         const bool alone = !open && (i + 1 == bars.size() || !bars[i + 1].played);
         if (alone) {
             path.moveTo(at - QPointF(2, 0));
@@ -243,7 +267,6 @@ void Chart::paintTempo(QPainter &p, const QRectF &area) {
         }
         open = true;
     }
-    p.setClipRect(area.adjusted(-2, -4, 2, 4));
     p.setPen(QPen(theme().data, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     p.setBrush(Qt::NoBrush);
     p.drawPath(path);
@@ -271,9 +294,9 @@ void Chart::paintVelocity(QPainter &p, const QRectF &area) {
             open = false;
             continue;
         }
-        const double share = grown(i), at = x(double(i) + .5);
+        const double share = grown(i, Row::Velocity), at = x(double(i) + .5);
         const auto y = [&](double Column::*value) {
-            return level(area, between(before[i].*value, bars[i].*value, share), velocity.low, velocity.high);
+            return level(area, std::lerp(before[i].*value, bars[i].*value, share), velocity.low, velocity.high);
         };
         upper << QPointF(at, y(&Column::loud));
         lower << QPointF(at, y(&Column::soft));
@@ -299,14 +322,14 @@ void Chart::paintMatches(QPainter &p, const QRectF &area) {
     const auto &t = theme();
     const double wide = plot.width() / double(bars.size()), space = wide > 6 ? 2 : wide > 3 ? 1 : 0;
     auto quiet = t.muted;
-    quiet.setAlpha(120);
+    quiet.setAlpha(202);
     p.setPen(Qt::NoPen);
     for (std::size_t i = 0; i < bars.size(); ++i) {
         const auto &b = bars[i];
         if (!b.played || !b.strikes)
             continue;
-        const double share = double(b.matched) / b.strikes, was = double(before[i].matched) / b.strikes;
-        const double tall = qMax(2., area.height() * between(was, share, grown(i)));
+        const double share = std::lerp(before[i].fraction(), b.fraction(), grown(i, Row::Matches));
+        const double tall = qMax(2., area.height() * share);
         p.setBrush(b.poor() ? t.flag : quiet);
         const double round = qMin(2., (wide - space) / 2);
         p.drawRoundedRect(QRectF(x(double(i)) + space / 2, area.bottom() - tall, wide - space, tall), round, round);

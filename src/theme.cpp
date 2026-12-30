@@ -6,9 +6,9 @@ namespace {
 // Blue carries the program, gold is kept for the one thing that comes next.
 const Theme light{false,
                   "#ffffff", "#ffffff",
-                  "#171717", "#53535b", "#6e6e76",
+                  "#171717", "#53535b", "#63636b",
                   "#dde1ec",
-                  "#dfb766", "#85622a",
+                  "#dfb766", "#78541d",
                   QColor(0, 0, 32, 44), QColor(0, 0, 22, 9), QColor(0, 0, 22, 20),
                   "#5668b0", "#a06a10",
                   "#b3362b"};
@@ -27,6 +27,11 @@ const char *const styleSheet = R"(
         background: @fill; color: @ink; border: 1px solid @line; border-radius: 6px;
         padding: 6px 12px; selection-background-color: @chosen; selection-color: @ink;
     }
+    QLineEdit { background: @fill; color: @ink; border: 1px solid @muted; border-radius: 6px; padding: 8px 10px;
+        selection-background-color: @chosen; selection-color: @ink; }
+    QLineEdit:focus { border-color: @ink; }
+    QLabel#alarm { color: @alarm; }
+    QPushButton#link { padding: 2px 9px; }
     QComboBox { padding: 6px 26px 6px 9px; combobox-popup: 0; }
     QComboBox::drop-down { width: 26px; border: none; }
     QComboBox::down-arrow { image: none; }
@@ -41,13 +46,25 @@ const char *const styleSheet = R"(
     QPushButton#primary:enabled { background: @chosen; border-color: @chosen; }
     QPushButton#primary:enabled:hover { border-color: @second; }
     QPushButton#primary:enabled:focus { border-color: @ink; }
-    QPushButton#goal { padding: 9px 22px; font-size: 14px; }
-    QPushButton#goal:enabled { background: @gold; color: #19140e; border-color: @gold; }
-    QPushButton#goal:enabled:hover { background: @bright; border-color: @bright; }
-    QPushButton#goal:enabled:focus { border: 2px solid @ink; padding: 8px 21px; }
+    QPushButton#goal, QPushButton#open { padding: 9px 22px; font-size: 14px; font-weight: bold; }
+    QPushButton#goal:enabled, QPushButton#open:enabled { background: @gold; color: #19140e; border-color: @gold; }
+    QPushButton#goal:enabled:hover, QPushButton#open:enabled:hover { background: @bright; border-color: @bright; }
+    QPushButton#goal:enabled:focus, QPushButton#open:enabled:focus { border: 2px solid @ink; padding: 8px 21px; }
+    QRadioButton { background: @fill; color: @second; border: 1px solid @line; padding: 6px 16px; spacing: 0; }
+    QRadioButton#pace0 { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
+    QRadioButton#pace2 { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
+    QRadioButton::indicator { height: 0; width: 0; }
+    QRadioButton:enabled:hover { background: @hover; color: @ink; }
+    QRadioButton:checked { background: @chosen; color: @ink; font-weight: bold; border-color: @data; }
+    QRadioButton:focus { border: 2px solid @ink; padding: 5px 15px; }
+    QRadioButton:disabled { color: @muted; background: transparent; border-color: @line; }
     QPushButton#icon { background: transparent; border-color: transparent; padding: 6px; }
     QPushButton#icon:enabled:hover { background: @hover; }
     QPushButton#icon:focus { border-color: @ink; }
+    QPushButton#updateAvailable { color: @ink; background: @chosen; border-color: @data; font-weight: bold; }
+    QPushButton#updateAvailable:hover, QPushButton#updateAvailable:focus { border-color: @ink; }
+    QLabel#appTitle { font-size: 21px; font-weight: bold; }
+    QLabel#updateState { font-size: 14px; font-weight: bold; }
     QCheckBox { spacing: 8px; }
     QCheckBox::indicator { width: 18px; height: 18px; }
     QLabel#field, QLabel#detail { color: @second; }
@@ -87,7 +104,7 @@ void setTheme(bool on) {
     for (const auto &[token, color] :
          {std::pair{"@fill", t.fill}, {"@hover", t.hover}, {"@line", t.line}, {"@surface", t.surface},
           {"@ink", t.ink}, {"@second", t.second}, {"@muted", t.muted}, {"@chosen", t.chosen},
-          {"@gold", t.gold}, {"@bright", t.gold.lighter(110)}})
+          {"@gold", t.gold}, {"@bright", t.gold.lighter(110)}, {"@data", t.data}, {"@alarm", t.alarm}})
         style.replace(token, name(color));
     qApp->setStyleSheet(style);
 }

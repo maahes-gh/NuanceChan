@@ -9,6 +9,8 @@ AppName=NuanceChan
 AppVersion={#Version}
 AppVerName=NuanceChan {#Version}
 AppPublisher=Maahes
+AppPublisherURL=https://github.com/maahes-gh/NuanceChan
+AppUpdatesURL=https://github.com/maahes-gh/NuanceChan/releases
 UninstallDisplayName=NuanceChan
 UninstallDisplayIcon={app}\NuanceChan.exe
 SetupIconFile=..\src\app.ico
@@ -33,14 +35,8 @@ Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
 
-[InstallDelete]
-; Files of an older version must not mix with the new libraries.
-Type: files; Name: "{app}\*.dll"
-Type: filesandordirs; Name: "{app}\platforms"
-Type: filesandordirs; Name: "{app}\styles"
-Type: filesandordirs; Name: "{app}\imageformats"
-
 [Files]
+; Replace only the files we ship. A custom install folder can contain other files.
 Source: "{#Out}\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "THIRD-PARTY.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "NuanceChan.txt"; Flags: ignoreversion
@@ -49,6 +45,12 @@ Source: "licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\NuanceChan"; Filename: "{app}\NuanceChan.exe"
 Name: "{autodesktop}\NuanceChan"; Filename: "{app}\NuanceChan.exe"; Tasks: desktopicon
+
+[UninstallDelete]
+; What the program downloads to transcribe videos. The MIDI files are the user's and stay.
+Type: filesandordirs; Name: "{localappdata}\NuanceChan\NuanceChan\tools"
+Type: dirifempty; Name: "{localappdata}\NuanceChan\NuanceChan"
+Type: dirifempty; Name: "{localappdata}\NuanceChan"
 
 [Run]
 Filename: "{app}\NuanceChan.exe"; Description: "{cm:LaunchProgram,NuanceChan}"; Flags: nowait postinstall skipifsilent

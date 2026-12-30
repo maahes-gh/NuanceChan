@@ -102,7 +102,15 @@ void midi() {
     CHECK(problemOf([&] { CHECK(readMidi(loose).sounds.size() == 1); }).empty());
     auto broken = file;
     broken.resize(30);
-    CHECK(problemOf([&] { readMidi(broken); }).empty() == false || true); // no crash is enough
+    CHECK(!problemOf([&] { readMidi(broken); }).empty());
+    for (int offset : {13, 29, 30, 38}) {
+        auto invalid = file;
+        if (offset == 38) // tempo of zero would collapse the remaining events onto one tick
+            std::fill_n(invalid.begin() + offset, 3, std::uint8_t{0});
+        else
+            invalid[offset] = offset == 13 ? 0 : 0xff;
+        CHECK(!problemOf([&] { readMidi(invalid); }).empty());
+    }
     CHECK(!load({{{0, 1, 60, 80}}, {}, {}}).hasPedal);
 }
 
@@ -270,7 +278,7 @@ struct Case {
 void tempo() {
     Case c(false);
     size_t before = 100000;
-    for (double tolerance : {.005, .02, .05}) {
+    for (double tolerance : {.005, .01, .02, .05}) {
         c.options.tolerance = tolerance;
         const auto r = analyse(c.score, c.performance, c.options);
         CHECK(r.largestError <= tolerance * 1.5);
@@ -285,6 +293,161 @@ void tempo() {
     const auto r = analyse(steady.score, steady.performance, steady.options);
     CHECK(r.tempos.size() <= 3);
     CHECK(std::abs(r.tempos.front().bpm - 120) < 1);
+}
+
+// Several bars at another tempo and a held beat are deliberate. Neither
+// should disappear when the player asks for a smoother tempo.
+void tempoChanges() {
+    const Score score(buildScore(std::vector<Bar>(12, {{"60/4 63/4 67/4 62/4"}, "", ""})));
+    Recording recording;
+    double time = .4;
+    for (size_t i = 0; i < score.notes.size(); ++i) {
+        const double beat = i == 7 ? 1.1 : (i >= 16 && i < 32) ? .75 : .5;
+        recording.notes.push_back({time, time + beat - .02, score.notes[i].pitch, 70});
+        time += beat;
+    }
+    const auto p = load(recording);
+    for (double tolerance : {.01, .02, .05}) {
+        const auto r = analyse(score, p, {.tolerance = tolerance});
+        const auto pace = [&](double beat) {
+            auto mark = std::ranges::upper_bound(r.tempos, beat, {}, [](auto m) { return m.tick.beats(); });
+            return 60 / std::prev(mark)->bpm;
+        };
+        CHECK(r.matched == r.strikes);
+        CHECK(std::abs(pace(6) - .5) < .04);
+        CHECK(std::abs(pace(7) - 1.1) < .04);
+        CHECK(std::abs(pace(8) - .5) < .04);
+        CHECK(std::abs(pace(24) - .75) < .02);
+        CHECK(std::abs(pace(40) - .5) < .02);
+        CHECK(std::abs(r.measures[1].bpm - 240 / 2.6) < 2);
+        CHECK(r.measures[1].slow < 60 && r.measures[1].fast > 115);
+        CHECK(std::abs(r.measures[6].bpm - 80) < 2);
+        double total = 0;
+        for (int beat = 0; beat < 47; ++beat)
+            total += pace(beat);
+        CHECK(std::abs(total - (time - .4 - .5)) < .04);
+    }
+}
+
+// A steady pulse with early and late eighths. The time of one note must not
+// dictate two opposite tempo changes, even if the player is off by over 50 ms.
+void unevenNotes() {
+    const Score score(buildScore(std::vector<Bar>(12, {{"60/8 62/8 65/8 64/8 67/8 69/8 71/8 72/8"}, "", ""})));
+    Recording recording;
+    for (size_t i = 0; i < score.notes.size(); ++i) {
+        const auto &note = score.notes[i];
+        const double offset = i >= 4 && i + 4 < score.notes.size() ? (i % 2 ? .060 : -.060) : 0;
+        const double start = .3 + note.tick.beats() * .5 + offset;
+        recording.notes.push_back({start, start + .10, note.pitch, 75});
+    }
+    const auto p = load(recording);
+    for (double tolerance : {.01, .02, .05}) {
+        const auto r = analyse(score, p, {.tolerance = tolerance});
+        double lo = 120, hi = 120, jump = 0, previous = 120;
+        for (const auto &mark : r.tempos) {
+            lo = std::min(lo, mark.bpm);
+            hi = std::max(hi, mark.bpm);
+            jump = std::max(jump, std::abs(mark.bpm - previous));
+            previous = mark.bpm;
+        }
+        std::cout << tolerance << " matched " << r.matched << "/" << r.strikes << " marks " << r.tempos.size()
+                  << " bpm " << lo << ".." << hi << " max change " << jump << " errors (ms) "
+                  << r.typicalError * 1000 << "/" << r.largestError * 1000 << "\n";
+        CHECK(r.matched == r.strikes);
+        CHECK(jump < (tolerance == .01 ? 12 : 5));
+        CHECK(lo > 110 && hi < 130);
+        CHECK(r.largestError >= .04); // compare against the original notes, not the smoothed curve
+        if (tolerance == .05)
+            CHECK(r.tempos.size() <= 3);
+    }
+}
+
+// Sixteenths with independent timing noise on top of a slow rubato. Keep
+// the swell, reject fast reversals, and do not drift on a long passage.
+void denseTempo() {
+    std::vector<Bar> bars;
+    std::vector<Played> notes;
+    std::mt19937 random(73);
+    std::normal_distribution<double> noise(0, .020);
+    for (int i = 0; i < 9008; ++i) {
+        if (i % 16 == 0)
+            bars.push_back({{""}, "", ""});
+        const int pitch = 43 + int(random() % 38);
+        bars.back().staves[0] += std::to_string(pitch) + "/16 ";
+        const double time = .45 + .125 * i + .08 * std::sin(i / 12.) + noise(random);
+        notes.push_back({time, time + .10, pitch, 70});
+    }
+    const Score score(buildScore(bars));
+    const auto performance = readMidi(buildMidi(notes));
+    const auto match = align(score, performance);
+    CHECK(match.matched() >= 9000);
+    size_t before = notes.size();
+    for (double tolerance : {.02, .05}) {
+        const auto r = interpret(score, performance, {.tolerance = tolerance}, match);
+        CHECK(r.tempos.size() < before);
+        before = r.tempos.size();
+        const auto [low, high] = std::ranges::minmax_element(r.tempos, {}, &TempoMark::bpm);
+        CHECK(low->bpm < 118 && high->bpm > 122);
+        CHECK(low->bpm > 100 && high->bpm < 140);
+        CHECK(r.typicalError < .025);
+        CHECK(r.largestError < .130);
+        for (size_t i = 1; i < r.tempos.size(); ++i) {
+            CHECK(r.tempos[i - 1].tick < r.tempos[i].tick);
+            CHECK(std::abs(r.tempos[i].bpm / r.tempos[i - 1].bpm - 1) < .2);
+        }
+    }
+}
+
+// The last bars get slower and slower until a beat takes three seconds. What is too
+// much between two quick notes is a part of the music here.
+void broadEnding() {
+    const Score score(buildScore(std::vector<Bar>(12, {{"60/8 62/8 65/8 64/8 67/8 69/8 71/8 72/8"}, "", ""})));
+    Recording recording;
+    double time = .3;
+    const auto paceAt = [](double beat) { return .5 + 2.5 * std::pow(std::max(0., beat - 38) / 10, 2); };
+    for (const auto &note : score.notes) {
+        const double length = paceAt(note.tick.beats()) / 2;
+        recording.notes.push_back({time, time + length * .9, note.pitch, 70});
+        time += length;
+    }
+    const auto p = load(recording);
+    for (double tolerance : {.01, .02, .05}) {
+        const auto r = analyse(score, p, {.tolerance = tolerance});
+        CHECK(r.matched == r.strikes);
+        CHECK(r.largestError < .06);
+        CHECK(r.measures.back().slow < 26 && r.measures[5].slow > 115);
+    }
+}
+
+void repeatedEnding() {
+    const Score score(buildScore({{{"60/4 65/4 67/4 62/4"}, "<startRepeat/>", ""},
+                                  {{"69/4 67/4 65/4 64/4"}, "<endRepeat>2</endRepeat>", ""}}));
+    Recording recording;
+    double time = .3;
+    for (int visit = 0; visit < 2; ++visit) {
+        for (const auto &note : score.notes) {
+            const auto pace = visit == 0 ? .5 : .75;
+            recording.notes.push_back({time, time + pace - .02, note.pitch, 70});
+            time += pace;
+        }
+    }
+    const auto p = load(recording);
+    const auto a = align(score, p);
+    CHECK(a.matched() == 16);
+    for (double tolerance : {.01, .02, .05}) {
+        const auto first = interpret(score, p, {.tolerance = tolerance, .firstTimeOnly = true}, a);
+        const auto average = interpret(score, p, {.tolerance = tolerance}, a);
+        CHECK(first.tempos.size() == 1 && std::abs(first.tempos[0].bpm - 120) < .1);
+        CHECK(average.tempos.size() == 1 && std::abs(average.tempos[0].bpm - 96) < .1);
+        CHECK(first.largestError < .001 && average.largestError < .001);
+    }
+    // Holding only the second ending adds half of that extra time to the average.
+    auto held = p;
+    held.sounds.back().stop = held.sounds.back().start + 1.25;
+    const auto first = interpret(score, held, {.firstTimeOnly = true}, a);
+    const auto average = interpret(score, held, {}, a);
+    CHECK(std::abs(first.tempos.back().bpm - 120) < .1);
+    CHECK(std::abs(60 / average.tempos.back().bpm - .875) < .001);
 }
 
 void velocities() {
@@ -365,6 +528,24 @@ void writing() {
     // A second run replaces the first instead of piling up.
     const auto r2 = analyse(again, c.performance, c.options);
     CHECK(write(again, r2, c.options) == after);
+    auto annotated = after;
+    annotated.insert(again.leftovers.front().end, "<!--keep-->");
+    const Score withComment(annotated);
+    CHECK(countOf(write(withComment, analyse(withComment, c.performance, c.options), c.options),
+                  "<!--keep-->") == 1);
+}
+
+// One pedal ends where the next begins, in the middle of a long chord.
+void pedalsInARow() {
+    const Score score(buildScore(std::vector<Bar>(2, {{"60/1"}, "", ""})));
+    Result r;
+    r.writesPedal = true;
+    r.velocities.assign(score.notes.size(), 0);
+    r.pedals = {{{0, 1}, {3, 8}, 0}, {{3, 8}, {5, 8}, 0}, {{5, 8}, {2, 1}, 0}};
+    const auto once = write(score, r, {});
+    const Score again(once);
+    CHECK(again.leftovers.size() == 6);
+    CHECK(write(again, r, {}) == once);
 }
 
 void choices() {
@@ -388,6 +569,13 @@ void pauses() {
     const auto text = write(s, analyse(s, p, {}), {});
     CHECK(countOf(text, "<pause>0</pause>") == 2);
     CHECK(countOf(text, "<pause>2</pause>") == 0);
+    auto original = s.document.text();
+    original.insert(original.find("<Chord>"), "<Fermata id=\"7\"/>");
+    const Score abbreviated(original);
+    const auto made = write(abbreviated, analyse(abbreviated, p, {}), {});
+    CHECK(made.find("<Fermata id=\"7\"><play>0</play></Fermata>") != std::string::npos);
+    const Score again(made);
+    CHECK(write(again, analyse(again, p, {}), {}) == made);
 }
 } // namespace
 
@@ -399,9 +587,11 @@ int main(int argc, char **argv) {
         {"ensemble", ensemble},
         {"repeats", repeats},             {"matching-clean", matchingClean},
         {"matching-rough", matchingRough}, {"matching-speed", matchingSpeed},
-        {"nothing-in-common", nothingInCommon}, {"tempo", tempo},
+        {"nothing-in-common", nothingInCommon}, {"tempo", tempo}, {"uneven-notes", unevenNotes},
+        {"tempo-changes", tempoChanges},
+        {"dense-tempo", denseTempo}, {"repeated-ending", repeatedEnding}, {"broad-ending", broadEnding},
         {"velocities", velocities},       {"pedal", pedal},
-        {"writing", writing},             {"choices", choices},
+        {"writing", writing}, {"pedals-in-a-row", pedalsInARow},            {"choices", choices},
         {"pauses", pauses}};
     for (const auto &[name, run] : all) {
         if (argc > 1 && std::string(argv[1]) != name)

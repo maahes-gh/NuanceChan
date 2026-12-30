@@ -4,7 +4,7 @@ NuanceChan
 
 NuanceChanは次のソフトウェアを使っています。ライセンスの全文はこのフォルダーにあります。
 
-Qt 6.8.3 (Core, Gui, Widgets, Svg, Concurrent)
+Qt 6.8.3 (Core, Gui, Widgets, Svg, Concurrent, Network, Schannel TLS backend)
   Copyright (C) The Qt Company Ltd. and other contributors.
   License: GNU Lesser General Public License version 3 (lgpl-3.0.txt, gpl-3.0.txt)
   Source:  https://download.qt.io/archive/qt/6.8/6.8.3/
@@ -13,6 +13,45 @@ Qt 6.8.3 (Core, Gui, Widgets, Svg, Concurrent)
 Microsoft Visual C++ Runtime
   Copyright (c) Microsoft Corporation. Distributed under the Microsoft Visual
   Studio license terms for redistributable code.
+
+動画から採譜するときにダウンロードするもの
+------------------------------------------
+次のソフトウェアはインストーラーに入っていません。「動画のリンク…」を初めて使うときに、
+NuanceChanが配布元から取得し、利用者のフォルダー(%LOCALAPPDATA%\NuanceChan)に置きます。
+それぞれのライセンスは、取得したパッケージの中にあります。
+
+uv 0.14.0
+  Copyright (c) Astral Software Inc.
+  License: MIT or Apache License 2.0
+  Source:  https://github.com/astral-sh/uv
+Python 3.12.14 (python-build-standalone)
+  License: Python Software Foundation License Version 2, and those of the bundled libraries
+  Source:  https://github.com/astral-sh/python-build-standalone
+yt-dlp, yt-dlp-ejs
+  License: The Unlicense (yt-dlp-ejs: also MIT and ISC)
+  Source:  https://github.com/yt-dlp/yt-dlp
+curl_cffi
+  License: MIT
+  Source:  https://github.com/lexiforest/curl_cffi
+Deno
+  License: MIT
+  Source:  https://github.com/denoland/deno
+Transkun 2.0.1
+  Copyright (c) Yujia Yan
+  License: MIT
+  Source:  https://github.com/Yujia-Yan/Transkun
+DuET (duet-score 0.1.0)
+  Source:  https://github.com/wei-zeng98/DuET
+  License: MIT (プログラム)
+           Creative Commons Attribution-NonCommercial 4.0 International (学習済みモデル)
+           学習済みモデルを商用の目的で使うことはできません。
+           https://creativecommons.org/licenses/by-nc/4.0/
+PyTorch, torchaudio, NumPy, SciPy, pandas
+  License: BSD-3-Clause
+FFmpeg (imageio-ffmpegが配布する実行ファイル)
+  License: GNU General Public License version 3
+  Source:  https://ffmpeg.org/
+ほかのPythonパッケージの名前と版は、ソースコードのsrc/listen/requirements.txtにあります。
 
 Inno Setup made the installer.
   Copyright (C) 1997-2026 Jordan Russell. Portions Copyright (C) 2000-2026 Martijn Laan.

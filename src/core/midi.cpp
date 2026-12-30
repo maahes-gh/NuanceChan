@@ -99,8 +99,12 @@ void readTrack(Bytes track, std::vector<Event> &events, std::map<std::int64_t, s
         if (status == 0xff) {
             const int type = track.byte();
             auto body = track.part(track.variable());
-            if (type == 0x51)
-                tempos[tick] = body.number(3);
+            if (type == 0x51) {
+                const auto micros = body.number(3);
+                if (!micros)
+                    throw Problem("MIDIのテンポが0になっています。");
+                tempos[tick] = micros;
+            }
             if (type == 0x2f)
                 return;
         } else if (status >= 0xf0) {
@@ -108,6 +112,8 @@ void readTrack(Bytes track, std::vector<Event> &events, std::map<std::int64_t, s
         } else {
             const int kind = status & 0xf0, first = track.byte();
             const int second = kind == 0xc0 || kind == 0xd0 ? 0 : track.byte();
+            if (first > 127 || second > 127)
+                throw Problem("MIDIファイルが壊れています。");
             if (kind == 0x80 || kind == 0x90 || kind == 0xb0)
                 events.push_back({tick, status & 15, kind, first, second});
         }
@@ -123,6 +129,8 @@ Performance readMidi(std::span<const std::uint8_t> file) {
     const auto format = head.number(2);
     head.number(2);
     const int division = static_cast<int>(head.number(2));
+    if (!division || ((division & 0x8000) && !(division & 0xff)))
+        throw Problem("MIDIの時間の単位が0になっています。");
     if (format > 1)
         throw Problem("この形式のMIDIファイル(フォーマット2)には対応していません。");
     std::vector<Event> events;

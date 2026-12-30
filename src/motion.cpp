@@ -38,12 +38,18 @@ Motion::Motion(QObject *parent, double start, std::function<void()> c)
 }
 
 void Motion::go(double target, int ms, Ease ease, std::function<void()> whenDone) {
+    if (ms <= 0 || !animated()) {
+        set(target);
+        if (whenDone)
+            whenDone();
+        return;
+    }
     stop();
     done = std::move(whenDone);
     setStartValue(at);
     setEndValue(target);
     setEasingCurve(easing(ease));
-    setDuration(animated() ? ms : 0);
+    setDuration(ms);
     start();
 }
 

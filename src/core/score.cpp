@@ -62,7 +62,7 @@ class Reader {
     Fraction stretchOf(int sign) const;
     Fraction moved(int location, Fraction tick) const;
     bool ours(int element) const;
-    void forget(int element, bool pedal);
+    void forget();
     bool muted(int element) const { return d.content(element, "play") == "0"; }
 
     Score &s;
@@ -70,6 +70,7 @@ class Reader {
     std::vector<Ottava> ottavas;
     std::vector<Roll> rolls;
     std::vector<Span> pedals, pedalEnds;
+    std::map<int, bool> written; // marks of an earlier run, true for a pedal
     int part = 0, staffNow = 0, voiceNow = 0, measureNow = 0;
     // A staff can have a metre of its own, such as 9/8 against 3/4. Its notes are
     // written longer than they sound, by this factor.
@@ -79,12 +80,12 @@ class Reader {
 void Reader::read() {
     const int file = d.root();
     if (d[file].name != "museScore")
-        throw Problem("MuseScoreの楽譜ではありません。");
+        throw Problem("MuseScore StudioまたはMuseChanの楽譜を選んでください。");
     const auto version = d.attribute(file, "version");
     // Tempo marks learned to be silent in MuseScore 4.5.
     const auto number = [&](std::size_t at) { return at < version.size() ? version[at] - '0' : 0; };
     if (version.size() < 3 || number(0) < 4 || (number(0) == 4 && version[1] == '.' && number(2) < 5))
-        throw Problem("この楽譜は古い形式で保存されています。MuseScore Studio 4.5以降で開き、"
+        throw Problem("この楽譜は古い形式です。MuseScore Studio 4.5以降か対応するMuseChanで開き、"
                       "保存し直してから選んでください。");
     const int root = d.child(file, "Score");
     if (root < 0)
@@ -320,7 +321,7 @@ void Reader::readVoice(int voice, int staff, int measure, int track) {
             symbol(Symbol::Dynamics, c);
         } else if (name == "Tempo") {
             if (ours(c))
-                forget(c, false);
+                written[c] = false;
             else
                 symbol(Symbol::Tempo, c);
         } else if (name == "Fermata") {
@@ -432,25 +433,36 @@ bool Reader::ours(int element) const {
     return true;
 }
 
-// Takes the way there and back with it when the mark stood between two chords.
-void Reader::forget(int element, bool pedal) {
-    int before = -1;
-    for (int c : d.children(d[element].parent)) {
-        if (d[c].next == element)
-            before = c;
-    }
-    const int after = d[element].next;
-    std::size_t begin = d[element].begin, end = d[element].end;
+// Takes the way there and back with it when the marks stood between two chords. Where
+// one pedal ends and the next begins, two marks share the way.
+void Reader::forget() {
     const auto step = [&](int e) {
         return e >= 0 && d[e].name == "location" ? Fraction::parse(d.content(e, "fractions")) : Fraction{};
     };
-    int rest = after;
-    if (step(before) != Fraction{} && step(before) + step(after) == Fraction{}) {
-        begin = d[before].begin;
-        end = d[after].end;
-        rest = d[after].next;
+    const auto same = [&](int e, bool pedal) {
+        const auto found = written.find(e);
+        return found != written.end() && found->second == pedal;
+    };
+    for (const auto &[first, pedal] : written) {
+        int before = -1;
+        for (int c : d.children(d[first].parent))
+            if (d[c].next == first)
+                before = c;
+        if (same(before, pedal)) // done together with the one before
+            continue;
+        int last = first;
+        const auto start = s.leftovers.size();
+        for (int e = first; same(e, pedal); e = d[e].next) {
+            // The next sibling can be separated from the mark by a user's XML comment.
+            s.leftovers.push_back({d[e].begin, d[e].end, pedal});
+            last = e;
+        }
+        const int after = d[last].next;
+        if (step(before) != Fraction{} && step(before) + step(after) == Fraction{}) {
+            s.leftovers[start].begin = d[before].begin;
+            s.leftovers.back().end = d[after].end;
+        }
     }
-    s.leftovers.push_back({begin, rest >= 0 ? d[rest].begin : end, pedal});
 }
 
 void Reader::finish() {
@@ -516,10 +528,10 @@ void Reader::finish() {
         });
         if (end == pedalEnds.end())
             continue;
-        forget(pedal.element, true);
-        forget(end->element, true);
+        written[pedal.element] = written[end->element] = true;
         end->element = -1;
     }
+    forget();
 }
 } // namespace
 

@@ -1,4 +1,4 @@
-// Reads and writes the files. A .mscz is a zip with the score and its settings.
+// Both .mscz and .msczchan are archives containing the score and its settings.
 #pragma once
 #include "core/nuance.h"
 #include <QByteArray>
@@ -9,7 +9,7 @@
 struct ScoreFile {
     QString path;
     QDateTime changed;  // when it was stored last
-    QByteArray archive; // the whole .mscz, empty for a .mscx
+    QByteArray archive; // unchanged until saving, empty for a .mscx
     QString inner;      // name of the score inside of it
     bool swing = false; // MuseScore moves the notes by itself
     std::unique_ptr<const nuance::Score> score;
@@ -32,4 +32,5 @@ void saveScore(const ScoreFile &file, const std::string &mscx, const QString &pa
 QString freeName(const QString &scorePath);
 
 bool isScore(const QString &path);
+bool isMuseChan(const QString &path);
 bool isPerformance(const QString &path);

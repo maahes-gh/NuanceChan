@@ -8,16 +8,17 @@
 struct Column { // one measure
     int number = 0;
     bool played = false;
-    double bpm = 0;
+    double bpm = 0, slow = 0, fast = 0;
     double velocity = 0, soft = 0, loud = 0;
     int strikes = 0, matched = 0;
+    double fraction() const { return strikes ? double(matched) / strikes : 0; }
     bool poor() const; // too little was found to rely on it
 };
 
 class Chart : public QWidget {
   public:
     explicit Chart(QWidget *parent = nullptr);
-    void setBars(std::vector<Column> bars); // the curves move to their new shape
+    void setBars(std::vector<Column> bars, int tempoMarks); // the curves move to their new shape
     void clear(const QString &text, bool problem = false);
     void setBusy(bool on);               // the old curves fade while new ones are made
     QSize minimumSizeHint() const override { return {420, 230}; }
@@ -35,7 +36,8 @@ class Chart : public QWidget {
         double low = 0, high = 1, step = 1;
     };
     static Scale scaleFor(double low, double high);
-    double grown(std::size_t bar) const; // 0 while still flat, 1 when in shape
+    enum class Row { Tempo, Velocity, Matches };
+    double grown(std::size_t bar, Row row) const;
     double x(double bar) const;
     void point(int bar);
     void paintMessage(QPainter &painter);
@@ -50,6 +52,7 @@ class Chart : public QWidget {
     std::vector<Column> bars, before; // before: the shape that the curves come from
     Scale tempo, velocity;
     QString message;
+    int marks = 0;
     bool problem = false;
     int pointed = -1;
     bool keyboard = false; // the focus came by key and needs a frame

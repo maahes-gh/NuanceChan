@@ -2,7 +2,7 @@
 #include <QBuffer>
 #include <QFileInfo>
 #include <QRegularExpression>
-#include <QSaveFile>
+#include <QTemporaryFile>
 #include <private/qzipreader_p.h>
 #include <private/qzipwriter_p.h>
 
@@ -24,7 +24,7 @@ template <class Use> void eachFile(const QByteArray &archive, Use use) {
     QZipReader zip(&buffer);
     const auto files = zip.fileInfoList();
     if (files.isEmpty() || zip.status() != QZipReader::NoError)
-        throw Problem("楽譜のファイルが壊れています。MuseScoreで開けるか確かめてください。");
+        throw Problem("楽譜のファイルが壊れています。楽譜を作ったアプリで開けるか確かめてください。");
     for (const auto &info : files) {
         if (!info.isFile)
             continue;
@@ -33,7 +33,7 @@ template <class Use> void eachFile(const QByteArray &archive, Use use) {
         if (data.size() != info.size)
             data = zip.fileData(QString::fromLocal8Bit(info.filePath.toUtf8()));
         if (data.size() != info.size)
-            throw Problem("楽譜のファイルを読み取れません。MuseScoreで保存し直してください。");
+            throw Problem("楽譜の中身を読み取れません。楽譜を作ったアプリで保存し直してください。");
         use(info.filePath, data);
     }
 }
@@ -45,9 +45,13 @@ bool styleSwings(const QByteArray &style) {
 }
 } // namespace
 
+bool isMuseChan(const QString &path) {
+    return path.endsWith(".msczchan", Qt::CaseInsensitive);
+}
+
 bool isScore(const QString &path) {
     const auto type = QFileInfo(path).suffix().toLower();
-    return type == "mscz" || type == "mscx";
+    return type == "mscz" || type == "mscx" || isMuseChan(path);
 }
 
 bool isPerformance(const QString &path) {
@@ -60,7 +64,7 @@ std::shared_ptr<const ScoreFile> openScore(const QString &path) {
     file->path = path;
     file->changed = QFileInfo(path).lastModified();
     auto text = readAll(path);
-    if (text.startsWith("PK")) {
+    if (text.startsWith("PK") || isMuseChan(path)) {
         file->archive = std::exchange(text, {});
         eachFile(file->archive, [&](const QString &name, const QByteArray &data) {
             // The parts are in folders of their own. Only the full score is wanted.
@@ -107,10 +111,11 @@ void saveScore(const ScoreFile &file, const std::string &mscx, const QString &pa
         if (zip.status() != QZipWriter::NoError)
             throw Problem("楽譜をまとめられませんでした。");
     }
-    // Nothing is left behind if the disk is full.
-    QSaveFile out(path);
-    if (!out.open(QSaveFile::WriteOnly) || out.write(result) != result.size() || !out.commit())
+    // Rename in the same directory. Never replace a file that appeared after freeName().
+    QTemporaryFile out(QFileInfo(path).absolutePath() + "/.nuance-XXXXXX");
+    if (!out.open() || out.write(result) != result.size() || !out.flush() || !out.rename(path))
         throw Problem("楽譜を保存できませんでした。フォルダーに書き込めるか、空き容量があるかを確かめてください。");
+    out.setAutoRemove(false);
 }
 
 QString freeName(const QString &scorePath) {

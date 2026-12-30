@@ -1,15 +1,17 @@
 #include "window.h"
 #include "theme.h"
-#include <QAccessible>
 #include <QApplication>
 #include <QBoxLayout>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QFileDialog>
+#include <QGridLayout>
+#include <QKeyEvent>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QProcess>
+#include <QRadioButton>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
@@ -19,14 +21,8 @@
 using namespace nuance;
 
 namespace {
-// Lets a screen reader tell what has changed.
-void announce(QWidget *widget) {
-    QAccessibleEvent event(widget, QAccessible::Alert);
-    QAccessible::updateAccessibility(&event);
-}
-
 constexpr double tolerances[] = {.01, .02, .05};
-constexpr int doneHeight = 58;
+constexpr int doneHeight = 48;
 
 // Runs a step that may find something wrong with the files.
 template <class T, class Step> T attempt(QString &problem, Step step) {
@@ -70,9 +66,11 @@ QString joinNumbers(const std::vector<Column> &bars, int limit) {
 
 std::vector<Column> barsOf(const Score &score, const Result &result) {
     std::vector<Column> bars;
+    bars.reserve(score.measures.size());
     for (std::size_t i = 0; i < score.measures.size(); ++i) {
         const auto &m = result.measures[i];
-        bars.push_back({score.measures[i].number, m.bpm > 0, m.bpm, m.velocity, m.soft, m.loud, m.strikes, m.matched});
+        bars.push_back({score.measures[i].number, m.bpm > 0, m.bpm, m.slow, m.fast,
+                        m.velocity, m.soft, m.loud, m.strikes, m.matched});
     }
     return bars;
 }
@@ -94,36 +92,43 @@ QString partner(const QString &path, const QStringList &types) {
 }
 } // namespace
 
-Window::Window()
-    : chart(new Chart), doneShown(this, 0, [this] { doneBar->setMaximumHeight(qRound(doneHeight * doneShown.now())); }) {
+Window::Window(QNetworkAccessManager *network)
+    : updates(network), listener(network), chart(new Chart),
+      doneShown(this, 0, [this] { doneBar->setMaximumHeight(qRound(doneHeight * doneShown.now())); }) {
     setWindowTitle("NuanceChan");
     setAcceptDrops(true);
     auto layout = new QVBoxLayout(this);
-    layout->setContentsMargins(24, 16, 24, 20);
+    layout->setContentsMargins(24, 14, 24, 18);
     layout->setSpacing(0);
     layout->addWidget(makeHeader());
     layout->addSpacing(12);
 
     auto cards = new QHBoxLayout;
     cards->setSpacing(16);
-    scoreCard = new FileCard(Shape::Score, "楽譜", "MuseScoreの楽譜をここにドロップ");
-    performanceCard = new FileCard(Shape::Performance, "演奏", "演奏のMIDIをここにドロップ");
+    scoreCard = new FileCard(Shape::Score, "楽譜", ".msczchan  /  .mscz  /  .mscx");
+    performanceCard = new FileCard(Shape::Performance, "演奏のMIDI", ".mid  /  .midi");
     scoreCard->setObjectName("score");
     performanceCard->setObjectName("performance");
+    linkButton = performanceCard->addButton("動画のリンク…");
+    linkButton->setObjectName("link");
     cards->addWidget(scoreCard);
     cards->addWidget(performanceCard);
     layout->addLayout(cards);
-    layout->addSpacing(16);
+    layout->addSpacing(12);
+    layout->addWidget(makeSettings());
+    layout->addSpacing(12);
     chart->setObjectName("chart");
     layout->addWidget(chart, 1);
-    layout->addSpacing(12);
-    layout->addWidget(makeDone());
-    layout->addWidget(makeSettings());
-    layout->addSpacing(16);
+    layout->addSpacing(10);
     layout->addWidget(makeFooter());
+    layout->addWidget(makeDone());
 
     connect(scoreCard, &QPushButton::clicked, this, [this] { choose(true); });
-    connect(performanceCard, &QPushButton::clicked, this, [this] { choose(false); });
+    connect(performanceCard, &QPushButton::clicked, this, [this] {
+        if (!listener.hasVideo())
+            choose(false);
+    });
+    followListener();
     connect(&loading, &QFutureWatcherBase::finished, this, [this] { loaded(); });
     connect(&working, &QFutureWatcherBase::finished, this, [this] { analysed(); });
     connect(&writing, &QFutureWatcherBase::finished, this, [this] { written(); });
@@ -132,11 +137,15 @@ Window::Window()
     velocityBox->setChecked(stored.value("velocity", true).toBool());
     tempoBox->setChecked(stored.value("tempo", true).toBool());
     pedalBox->setChecked(stored.value("pedal", true).toBool());
-    toleranceBox->setCurrentIndex(qBound(0, stored.value("tolerance", 1).toInt(), 2));
+    tempoChoices->button(qBound(0, stored.value("tolerance", 1).toInt(), 2))->setChecked(true);
     repeatBox->setCurrentIndex(qBound(0, stored.value("repeats", 0).toInt(), 1));
     for (auto box : {velocityBox, tempoBox, pedalBox})
         connect(box, &QCheckBox::toggled, this, [this] { analyse(); });
-    for (auto box : {toleranceBox, repeatBox, partBox})
+    connect(tempoChoices, &QButtonGroup::idToggled, this, [this](int, bool on) {
+        if (on)
+            analyse();
+    });
+    for (auto box : {missingPedalBox, repeatBox, partBox})
         connect(box, &QComboBox::currentIndexChanged, this, [this] { analyse(); });
 
     resize(1000, 760);
@@ -145,6 +154,7 @@ Window::Window()
     setDark(stored.value("dark", true).toBool(), false);
     showInvitation();
     scoreCard->setFocus(Qt::MouseFocusReason); // without a frame until a key is used
+    updates.start();
 }
 
 QWidget *Window::makeHeader() {
@@ -157,9 +167,34 @@ QWidget *Window::makeHeader() {
     themeButton->setObjectName("icon");
     connect(themeButton, &QPushButton::clicked, this, [this] { setDark(!theme().dark, true); });
     auto about = new IconButton(Shape::Info, "このアプリについて");
+    about->setAccessibleDescription("バージョンと更新の確認");
     connect(about, &QPushButton::clicked, this, [this] { showAbout(); });
     row->addWidget(wordmark);
     row->addStretch();
+    auto available = new QPushButton("更新あり");
+    available->setObjectName("updateAvailable");
+    available->hide();
+    connect(available, &QPushButton::clicked, this, &Window::showAbout);
+    connect(&updates, &Updates::changed, this, [this, available] {
+        const bool newer = updates.state() == Updates::State::Available;
+        if (newer) {
+            const auto message = QString("バージョン%1が公開されています。").arg(updates.latest().version.toString());
+            available->setToolTip(message);
+            available->setAccessibleDescription(message);
+        }
+        available->setVisible(newer);
+    });
+    row->addWidget(available);
+    chanButton = new QPushButton("MuseChanを指定…");
+    chanButton->setObjectName("musechan");
+    chanButton->setToolTip("保存した.msczchanを開くアプリを選びます。");
+    connect(chanButton, &QPushButton::clicked, this, [this] { chooseMuseChan(); });
+    row->addWidget(chanButton);
+    clearButton = new QPushButton("選択をクリア");
+    clearButton->setObjectName("clear");
+    clearButton->setToolTip("楽譜とMIDIの選択を解除します。ファイルは残ります。");
+    connect(clearButton, &QPushButton::clicked, this, [this] { clearFiles(); });
+    row->addWidget(clearButton);
     row->addWidget(themeButton);
     row->addWidget(about);
     return header;
@@ -167,40 +202,68 @@ QWidget *Window::makeHeader() {
 
 QWidget *Window::makeSettings() {
     settings = new QWidget;
-    auto row = new QHBoxLayout(settings);
-    row->setContentsMargins(0, 0, 0, 0);
-    row->setSpacing(8);
+    auto grid = new QGridLayout(settings);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setHorizontalSpacing(16);
+    grid->setVerticalSpacing(6);
+    auto row = new QHBoxLayout;
+    row->setSpacing(14);
     velocityBox = new Check("ベロシティ");
     tempoBox = new Check("テンポ");
     pedalBox = new Check("ペダル");
     velocityBox->setToolTip("強弱記号と松葉を再生から外し、演奏の強さを音符に書き込みます。");
     tempoBox->setToolTip("テンポ、rit.、フェルマータを再生から外し、見えないテンポ記号を書き込みます。");
     pedalBox->setToolTip("楽譜のペダルを再生から外し、見えないペダル線を書き込みます。");
-    toleranceBox = new Choice;
-    toleranceBox->addItems({"細かい", "標準", "なめらか"});
-    toleranceBox->setToolTip("再生のずれを抑えるほど、テンポ記号が増えます。\n細かい: 10ミリ秒まで\n"
-                             "標準: 20ミリ秒まで\nなめらか: 50ミリ秒まで");
+    missingPedalBox = new Choice;
+    missingPedalBox->setObjectName("missingPedal");
+    missingPedalBox->addItems({"楽譜のまま", "再生から外す"});
+    missingPedalBox->setAccessibleName("MIDIに記録がないときのペダル");
     repeatBox = new Choice;
     repeatBox->addItems({"平均", "1回目"});
     repeatBox->setToolTip("反復で2回以上弾いた音符に、どの演奏を書き込むかを選びます。");
     partBox = new Choice;
+    partBox->setObjectName("part");
     partBox->setToolTip("演奏のMIDIと照合するパートを選びます。");
     partBox->setMaximumWidth(150);
-    row->addWidget(field("書き込むもの", velocityBox));
-    row->addSpacing(4);
+    grid->addWidget(field("反映する項目", velocityBox), 0, 0);
+    grid->addLayout(row, 0, 1);
+    grid->setColumnStretch(1, 1);
     for (auto box : {velocityBox, tempoBox, pedalBox})
         row->addWidget(box);
+    missingPedalLabel = field("ペダル", missingPedalBox);
+    row->addWidget(missingPedalLabel);
+    row->addWidget(missingPedalBox);
     row->addStretch();
-    const auto add = [&](const QString &text, Choice *box) {
-        auto label = field(text, box);
-        label->setContentsMargins(16, 0, 0, 0); // goes away together with the label
-        row->addWidget(label);
-        row->addWidget(box);
-        return label;
-    };
-    add("テンポの細かさ", toleranceBox);
-    repeatLabel = add("反復", repeatBox);
-    partLabel = add("パート", partBox);
+    partLabel = field("パート", partBox);
+    row->addWidget(partLabel);
+    row->addWidget(partBox);
+    auto lower = new QHBoxLayout;
+    lower->setSpacing(12);
+    tempoRow = new QWidget;
+    tempoRow->setObjectName("tempoChoices");
+    auto choices = new QHBoxLayout(tempoRow);
+    choices->setContentsMargins(0, 0, 0, 0);
+    choices->setSpacing(0);
+    tempoChoices = new QButtonGroup(this);
+    const QStringList labels{"細かい", "標準", "なめらか"};
+    for (int i = 0; i < labels.size(); ++i) {
+        auto button = new QRadioButton(labels[i]);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setObjectName(QString("pace%1").arg(i));
+        button->setAccessibleName("テンポの変化 " + labels[i]);
+        tempoChoices->addButton(button, i);
+        choices->addWidget(button);
+    }
+    grid->addWidget(field("テンポの変化", tempoChoices->button(0)), 1, 0);
+    grid->addLayout(lower, 1, 1);
+    lower->addWidget(tempoRow);
+    tempoHint = new QLabel;
+    tempoHint->setObjectName("detail");
+    lower->addWidget(tempoHint);
+    lower->addStretch();
+    repeatLabel = field("反復", repeatBox);
+    lower->addWidget(repeatLabel);
+    lower->addWidget(repeatBox);
     return settings;
 }
 
@@ -220,50 +283,47 @@ QWidget *Window::makeFooter() {
         label->setTextFormat(Qt::RichText);
         words->addWidget(label);
     }
-    notes->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
-    connect(notes, &QLabel::linkActivated, this, [this](const QString &link) {
-        silencePedal = link == "silence";
-        analyse();
-    });
     row->addLayout(words, 1);
     auto finish = new QVBoxLayout;
     finish->setSpacing(6);
-    goal = new QPushButton("楽譜に書き込む");
+    goal = new QPushButton("コピーを保存");
     goal->setObjectName("goal");
     connect(goal, &QPushButton::clicked, this, [this] { write(); });
     target = new QLabel;
+    target->setTextFormat(Qt::PlainText);
     target->setObjectName("detail");
     target->setAlignment(Qt::AlignRight);
     finish->addWidget(goal, 0, Qt::AlignRight);
     finish->addWidget(target);
     row->addLayout(finish);
-    footer->setMinimumHeight(78);
     return footer;
 }
 
-// Slides in between the chart and the settings when a score has been written.
+// The saved file and its actions stay together, below the analysis.
 QWidget *Window::makeDone() {
     doneBar = new QWidget;
     auto row = new QHBoxLayout(doneBar);
-    row->setContentsMargins(0, 0, 0, 16);
+    row->setContentsMargins(0, 8, 0, 0);
     row->setSpacing(8);
     doneText = new QLabel;
     doneText->setObjectName("summary");
     doneText->setTextFormat(Qt::PlainText);
-    auto folder = new QPushButton("フォルダーを開く");
-    openButton = new QPushButton("楽譜を開く");
-    openButton->setObjectName("primary");
+    doneText->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto another = new QPushButton("もう1部保存");
+    another->setObjectName("another");
+    connect(another, &QPushButton::clicked, this, [this] { write(); });
+    auto folder = new QPushButton("保存先を開く");
+    openButton = new QPushButton("保存した楽譜を開く");
+    openButton->setObjectName("open");
     connect(folder, &QPushButton::clicked, this, [this] {
         QProcess explorer;
         explorer.setProgram("explorer.exe");
         explorer.setNativeArguments("/select,\"" + QDir::toNativeSeparators(output) + "\"");
         explorer.startDetached();
     });
-    connect(openButton, &QPushButton::clicked, this, [this] {
-        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(output)))
-            doneText->setText("楽譜を開けませんでした。フォルダーからMuseScoreで開いてください。");
-    });
+    connect(openButton, &QPushButton::clicked, this, [this] { openSaved(); });
     row->addWidget(doneText, 1);
+    row->addWidget(another);
     row->addWidget(folder);
     row->addWidget(openButton);
     doneBar->setMaximumHeight(0);
@@ -282,24 +342,9 @@ void Window::setDark(bool dark, bool curtain) {
     wordmark->setFont(mark);
     wordmark->setText(QString("NuanceChan<span style='color:%1'>.</span>").arg(theme().gold.name()));
     themeButton->setShape(dark ? Shape::Sun : Shape::Moon, dark ? "明るい画面にする" : "暗い画面にする");
-    showNotes(); // its links have a colour of their own
     update();
     if (before)
         before->open();
-}
-
-void Window::showAbout() {
-    QMessageBox box(this);
-    box.setWindowTitle("NuanceChanについて");
-    box.setTextFormat(Qt::RichText);
-    box.setText(QString("<b>NuanceChan %1</b><br>作者: Maahes").arg(QApplication::applicationVersion()));
-    box.setInformativeText("GNU GPL バージョン3のもとで配布する自由ソフトウェアです。保証はありません。"
-                           "画面の表示にQt(LGPL バージョン3)を使っています。"
-                           "ライセンスの全文は、インストール先のlicensesフォルダーにあります。");
-    auto close = box.addButton("閉じる", QMessageBox::AcceptRole);
-    close->setObjectName("primary");
-    box.setDefaultButton(close);
-    box.exec();
 }
 
 void Window::choose(bool wantsScore) {
@@ -307,47 +352,102 @@ void Window::choose(bool wantsScore) {
     const auto path = QFileDialog::getOpenFileName(
         this, wantsScore ? "楽譜を選ぶ" : "演奏を選ぶ",
         stored.value("folder", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).toString(),
-        wantsScore ? "MuseScoreの楽譜 (*.mscz *.mscx)" : "MIDI (*.mid *.midi)");
+        wantsScore ? "MuseScore Studio・MuseChanの楽譜 (*.msczchan *.mscz *.mscx)" : "MIDI (*.mid *.midi)");
     if (!path.isEmpty())
         take({path});
+}
+
+void Window::clearFiles() {
+    if (busy())
+        return;
+    showDone(false);
+    score.reset();
+    performance.reset();
+    result.reset();
+    scoreCard->invite();
+    performanceCard->invite();
+    showInvitation();
+    scoreCard->setFocus(Qt::TabFocusReason);
+}
+
+QString Window::chooseMuseChan() {
+    QSettings stored;
+    const auto path = QFileDialog::getOpenFileName(this, "MuseChanの実行ファイルを選ぶ",
+                                                   stored.value("musechan").toString(), "アプリ (*.exe)");
+    if (!path.isEmpty())
+        stored.setValue("musechan", path);
+    return path;
+}
+
+void Window::openSaved() {
+    if (isMuseChan(output)) {
+        auto app = QSettings().value("musechan").toString();
+        if (!QFileInfo(app).isFile())
+            app = chooseMuseChan();
+        if (app.isEmpty() || QProcess::startDetached(app, {output}))
+            return;
+        doneText->setText("「MuseChanを指定…」でアプリを選び直してください。");
+    } else if (!QDesktopServices::openUrl(QUrl::fromLocalFile(output))) {
+        doneText->setText("「保存先を開く」から楽譜を開いてください。");
+    }
+    announce(doneText);
 }
 
 void Window::take(const QStringList &files) {
     if (busy())
         return;
+    const bool listening = listener.hasVideo();
     QString newScore, newPerformance;
     for (const auto &file : files) {
         if (newScore.isEmpty() && isScore(file))
             newScore = file;
-        if (newPerformance.isEmpty() && isPerformance(file))
+        if (newPerformance.isEmpty() && !listening && isPerformance(file))
             newPerformance = file;
     }
     if (newScore.isEmpty() && newPerformance.isEmpty()) {
-        if (!files.isEmpty() && !result)
-            chart->clear("使えるのは、MuseScoreの楽譜(.mscz、.mscx)とMIDI(.mid、.midi)です。", true);
+        if (!files.isEmpty() && !result && !listening)
+            chart->clear("使えるのは楽譜(.msczchan、.mscz、.mscx)とMIDI(.mid、.midi)です。", true);
         return;
     }
     // One file is enough when the other one lies beside it. A pair of the same name
     // makes room for the next pair, but a file that was chosen by itself stays.
-    const bool pair = score && performance &&
-                      QFileInfo(score->path).completeBaseName() == QFileInfo(performance->path).completeBaseName();
-    if (newPerformance.isEmpty() && (!performance || pair))
+    const auto base = [](const QString &path) {
+        const QFileInfo file(path);
+        return file.absolutePath() + "/" + file.completeBaseName();
+    };
+    const bool pair = score && performance && base(score->path).compare(base(performance->path), Qt::CaseInsensitive) == 0;
+    if (newPerformance.isEmpty() && !listening && (!performance || pair))
         newPerformance = partner(newScore, {".mid", ".midi"});
     if (newScore.isEmpty() && (!score || pair))
-        newScore = partner(newPerformance, {".mscz", ".mscx"});
+        newScore = partner(newPerformance, {".msczchan", ".mscz", ".mscx"});
     QSettings().setValue("folder", QFileInfo(newScore.isEmpty() ? newPerformance : newScore).path());
     load(newScore, newPerformance);
 }
 
 void Window::load(const QString &scorePath, const QString &performancePath) {
+    stage = Stage::Loading;
     showDone(false);
-    if (!scorePath.isEmpty())
+    if (!performancePath.isEmpty() && (!performance || performancePath != performance->path)) {
+        const QSignalBlocker quiet(missingPedalBox);
+        missingPedalBox->setCurrentIndex(0);
+    }
+    if (!scorePath.isEmpty()) {
+        // Keep the selection while the same score is being reloaded.
+        if (!score || scorePath != score->path) {
+            const QSignalBlocker quiet(partBox);
+            partBox->clear();
+        }
         score.reset();
+        partBox->hide();
+        partLabel->hide();
+    }
+    repeatBox->hide();
+    repeatLabel->hide();
     if (!performancePath.isEmpty())
         performance.reset();
     result.reset();
-    chart->setBusy(true);
-    summary->setText("ファイルを読み込んでいます…");
+    chart->clear("ファイルを読み込んでいます…");
+    summary->clear();
     notes->clear();
     loading.setFuture(QtConcurrent::run([scorePath, performancePath] {
         Loaded files;
@@ -366,6 +466,7 @@ void Window::load(const QString &scorePath, const QString &performancePath) {
 }
 
 void Window::loaded() {
+    stage = Stage::Idle;
     const auto files = loading.result();
     if (files.score) {
         score = files.score;
@@ -385,25 +486,32 @@ void Window::loaded() {
                                   .arg(p.hasPedal ? "あり" : "なし"));
     }
     if (files.scoreProblem.isEmpty() && files.performanceProblem.isEmpty()) {
-        silencePedal = false;
-        if (score && performance)
+        if (!heard.isEmpty())
+            takeHeard();
+        else if (!trouble.isEmpty())
+            showTrouble();
+        else if (score && performance)
             analyse();
         else
             showInvitation();
         return;
     }
     if (!files.scoreProblem.isEmpty())
-        scoreCard->showProblem(scoreCard->toolTip());
+        scoreCard->showProblem();
+    trouble.clear();
     if (!files.performanceProblem.isEmpty())
-        performanceCard->showProblem(performanceCard->toolTip());
+        performanceCard->showProblem();
     summary->clear();
     chart->clear(files.scoreProblem.isEmpty() ? files.performanceProblem : files.scoreProblem, true);
     announce(chart);
     updateButtons();
+    takeHeard();
 }
 
 void Window::fillParts() {
     const QSignalBlocker quiet(partBox);
+    const auto selected = partBox->currentData();
+    const auto name = partBox->currentText();
     partBox->clear();
     partBox->addItem("すべて", -1);
     const auto &parts = score->score->parts;
@@ -411,6 +519,11 @@ void Window::fillParts() {
         if (!parts[i].drums)
             partBox->addItem(QString::fromStdString(parts[i].name), static_cast<int>(i));
     const bool several = partBox->count() > 2;
+    if (several && selected.isValid() && selected.toInt() >= 0) {
+        const int index = partBox->findData(selected);
+        if (index > 0 && partBox->itemText(index) == name)
+            partBox->setCurrentIndex(index);
+    }
     partBox->setVisible(several);
     partLabel->setVisible(several);
 }
@@ -419,32 +532,43 @@ Options Window::options() const {
     Options o;
     o.velocity = velocityBox->isChecked();
     o.tempo = tempoBox->isChecked();
-    o.pedal = !pedalBox->isChecked() ? Options::Pedals::Never
-              : silencePedal         ? Options::Pedals::Always
-                                     : Options::Pedals::WhenPlayed;
-    o.tolerance = tolerances[qMax(0, toleranceBox->currentIndex())];
+    if (performance && !performance->performance.hasPedal)
+        o.pedal = missingPedalBox->currentIndex() ? Options::Pedals::Always : Options::Pedals::Never;
+    else if (!pedalBox->isChecked())
+        o.pedal = Options::Pedals::Never;
+    o.tolerance = tolerances[tempoChoices->checkedId()];
     o.firstTimeOnly = repeatBox->currentIndex() == 1;
     o.part = partBox->currentData().isValid() ? partBox->currentData().toInt() : -1;
     return o;
 }
 
 void Window::analyse() {
-    if (!score || !performance || loading.isRunning() || writing.isRunning())
-        return;
-    showDone(false);
-    if (working.isRunning()) {
-        again = true;
+    if (!score || !performance || stage == Stage::Loading || stage == Stage::Saving) {
+        updateButtons();
         return;
     }
+    showDone(false);
+    if (stage == Stage::Analysing) {
+        again = true;
+        updateButtons();
+        return;
+    }
+    stage = Stage::Analysing;
     again = false;
-    used = options();
+    const auto next = options();
+    const auto previous = used.part == next.part ? result : nullptr;
+    result.reset();
+    used = next;
     chart->setBusy(true);
-    summary->setText("楽譜と演奏を照合しています…");
+    summary->setText(previous ? "設定を反映しています…" : "楽譜と演奏を照合しています…");
     notes->clear();
-    working.setFuture(QtConcurrent::run([score = score, performance = performance, o = used] {
+    working.setFuture(QtConcurrent::run([score = score, performance = performance, o = used, previous] {
         Outcome<Analysis> outcome;
         outcome.value = attempt<Analysis>(outcome.problem, [&] {
-            return std::make_shared<const Result>(nuance::analyse(*score->score, performance->performance, o));
+            const auto &s = *score->score;
+            const auto &p = performance->performance;
+            return std::make_shared<const Result>(previous ? interpret(s, p, o, previous->alignment)
+                                                          : nuance::analyse(s, p, o));
         });
         return outcome;
     }));
@@ -452,12 +576,13 @@ void Window::analyse() {
 }
 
 void Window::analysed() {
+    stage = Stage::Idle;
+    const auto outcome = working.result();
+    result = outcome.value;
     if (again) {
         analyse();
         return;
     }
-    const auto outcome = working.result();
-    result = outcome.value;
     if (result) {
         showResult();
     } else {
@@ -471,9 +596,12 @@ void Window::analysed() {
 void Window::showInvitation() {
     summary->clear();
     notes->clear();
-    chart->clear(score         ? "演奏のMIDIを加えると、楽譜と照合します。"
-                 : performance ? "MuseScoreの楽譜を加えると、演奏と照合します。"
-                               : "楽譜どおりの平らな再生に、演奏の強弱と揺れを移します。");
+    if (listener.hasVideo())
+        chart->clear(score ? "採譜が終わると、自動で楽譜と照合します。" : "採譜を待つあいだに、同じ曲の楽譜を選べます。");
+    else
+        chart->clear(score         ? "同じ曲を演奏したMIDIか、動画のリンクを選んでください。"
+                     : performance ? "MuseScore StudioかMuseChanの楽譜を選んでください。"
+                                   : "楽譜とMIDIを選ぶと、自動で音符を照合します。");
     repeatBox->hide();
     repeatLabel->hide();
     if (!score) {
@@ -485,57 +613,69 @@ void Window::showInvitation() {
 
 void Window::showResult() {
     const auto &r = *result;
-    chart->setBars(barsOf(*score->score, r));
+    auto bars = barsOf(*score->score, r);
+    showNotes(joinNumbers(bars, 6));
+    chart->setBars(std::move(bars), used.tempo ? static_cast<int>(r.tempos.size()) : 0);
     auto order = r.alignment.order;
     std::ranges::sort(order);
     const bool repeats = std::ranges::adjacent_find(order) != order.end();
     repeatBox->setVisible(repeats);
     repeatLabel->setVisible(repeats);
 
-    auto text = QString("<b>%1%</b>の音を演奏と照合しました。").arg(100 * r.matched / qMax(1, r.strikes));
+    auto text = QString("<b>%1%</b>の音を照合しました。").arg(100 * r.matched / qMax(1, r.strikes));
     if (used.tempo)
-        text += QString("再生のずれは、ふだん<b>%1ミリ秒</b>、最大<b>%2ミリ秒</b>になります。")
+        text += QString("　再生のずれ　中央値 <b>%1 ms</b>　最大 <b>%2 ms</b>")
                     .arg(qRound(r.typicalError * 1000))
                     .arg(qRound(r.largestError * 1000));
     summary->setText(text);
     announce(summary);
-    showNotes();
 }
 
-void Window::showNotes() {
-    if (!result) {
-        notes->clear();
-        return;
-    }
+void Window::showNotes(const QString &low) {
     QStringList lines;
-    const auto low = joinNumbers(barsOf(*score->score, *result), 6);
     if (!low.isEmpty())
-        lines << "照合できた音が少ない所: " + low;
-    const auto link = [](const QString &name, const QString &text) {
-        return QString("<a href='%1' style='color:%2'>%3</a>").arg(name, theme().sign.name(), text);
-    };
-    if (used.pedal == Options::Pedals::WhenPlayed && !result->writesPedal)
-        lines << "MIDIにペダルの記録がないため、楽譜のペダルを残します。" + link("silence", "残さず再生から外す");
-    else if (used.pedal == Options::Pedals::Always && result->pedals.empty())
-        lines << "楽譜のペダルを再生から外します。" + link("keep", "ペダルを残す");
+        lines << "照合できた音が少ない小節　" + low;
+    if (!performance->performance.hasPedal)
+        lines << (result->writesPedal ? "楽譜のペダルを再生から外します。"
+                                      : "MIDIにペダルの記録がないため、楽譜のペダルを残します。");
+    if (performance->path == rough)
+        lines << "この動画からは拍を読み取れませんでした。ペダルは聞き取ったままの位置です。";
     if (score->swing)
         lines << "楽譜にスウィングの設定があります。設定を外さないと、再生が演奏からずれます。";
     notes->setText(lines.join("<br>"));
 }
 
 void Window::updateButtons() {
-    const bool something = velocityBox->isChecked() || tempoBox->isChecked() || pedalBox->isChecked();
+    const bool missing = performance && !performance->performance.hasPedal;
+    pedalBox->setVisible(!missing);
+    missingPedalBox->setVisible(missing);
+    missingPedalLabel->setVisible(missing);
+    const bool something = velocityBox->isChecked() || tempoBox->isChecked() ||
+                           (missing ? missingPedalBox->currentIndex() != 0 : pedalBox->isChecked());
+    const QStringList hints{"短い音の間の変化も拾います。", "打鍵の小さなずれを抑えます。", "数拍にわたる変化を残します。"};
+    tempoRow->setEnabled(tempoBox->isChecked());
+    tempoHint->setText(tempoBox->isChecked() ? hints.value(tempoChoices->checkedId()) : "楽譜のテンポを使います。");
+    chanButton->setVisible(score && isMuseChan(score->path));
+    clearButton->setVisible(scoreCard->hasFile() || performanceCard->hasFile());
+    clearButton->setEnabled(!busy() && !listener.hasVideo());
+    scoreCard->setEnabled(!busy());
+    performanceCard->setEnabled(!busy());
     goal->setEnabled(result && !busy() && something);
-    goal->setText(writing.isRunning() ? "書き込んでいます…" : "楽譜に書き込む");
-    settings->setEnabled(!writing.isRunning());
-    const auto name = result ? QFileInfo(freeName(score->path)).fileName() : QString();
-    target->setText(!result ? "" : target->fontMetrics().elidedText("保存先: " + name, Qt::ElideMiddle, 300));
-    target->setToolTip(name);
+    goal->setText(stage == Stage::Saving ? "保存しています…" : "コピーを保存");
+    settings->setEnabled(stage != Stage::Saving && stage != Stage::Loading);
+    const auto path = result && something && !busy() && output.isEmpty() ? freeName(score->path) : QString();
+    const auto name = path.isEmpty() ? QString() : QFileInfo(path).fileName();
+    target->setText(!something ? "反映する項目を選んでください。"
+                    : name.isEmpty() ? "元の楽譜と同じフォルダーに保存します。"
+                                     : target->fontMetrics().elidedText(name, Qt::ElideMiddle, 230));
+    target->setToolTip(QDir::toNativeSeparators(path));
+    goal->setToolTip(path.isEmpty() ? target->text() : QDir::toNativeSeparators(path));
 }
 
 void Window::write() {
-    if (!result || busy())
+    if (!result || busy() || !goal->isEnabled())
         return;
+    stage = Stage::Saving;
     showDone(false);
     const auto path = freeName(score->path);
     writing.setFuture(QtConcurrent::run([score = score, result = result, o = used, path] {
@@ -550,6 +690,7 @@ void Window::write() {
 }
 
 void Window::written() {
+    stage = Stage::Idle;
     const auto outcome = writing.result();
     output = outcome.value;
     if (output.isEmpty()) {
@@ -563,19 +704,25 @@ void Window::written() {
 }
 
 void Window::showDone(bool on) {
+    goal->setVisible(!on);
+    target->setVisible(!on);
+    doneBar->setEnabled(on);
     if (on) {
         // The end tells what has happened, so a long name gives way in its middle.
         const auto room = width() - 420;
         const auto name = QFileInfo(output).fileName();
-        doneText->setText(QString("「%1」に書き込みました。")
-                              .arg(doneText->fontMetrics().elidedText(name, Qt::ElideMiddle, room)));
-        doneText->setToolTip(name);
+        doneText->setText(doneText->fontMetrics().elidedText("保存しました　" + name, Qt::ElideMiddle, room));
+        doneText->setToolTip(QDir::toNativeSeparators(output));
+        openButton->setText(isMuseChan(output) ? "MuseChanで開く" : "保存した楽譜を開く");
+        openButton->setToolTip(isMuseChan(output) ? "初回はMuseChanの実行ファイルを選びます。" : "");
         doneBar->show();
         openButton->setFocus(Qt::OtherFocusReason);
         doneShown.go(1, 420, Ease::Enter);
         announce(doneText);
-    } else if (doneShown.now() > 0) {
-        doneShown.go(0, 200, Ease::Leave, [this] { doneBar->hide(); });
+    } else {
+        output.clear();
+        if (!doneBar->isHidden())
+            doneShown.go(0, 200, Ease::Leave, [this] { doneBar->hide(); });
     }
 }
 
@@ -601,6 +748,16 @@ void Window::changeEvent(QEvent *event) {
 }
 
 void Window::closeEvent(QCloseEvent *event) {
+    if (listener.hasVideo()) {
+        QMessageBox box(QMessageBox::NoIcon, "採譜の途中です", "閉じると、ここまでの採譜は残りません。",
+                        QMessageBox::NoButton, this);
+        box.addButton("採譜を続ける", QMessageBox::RejectRole)->setObjectName("primary");
+        auto leave = box.addButton("やめて閉じる", QMessageBox::DestructiveRole);
+        box.exec();
+        if (box.clickedButton() != leave)
+            return event->ignore();
+        listener.cancel();
+    }
     writing.waitForFinished(); // a score that is being stored is not given up
     QSettings stored;
     stored.setValue("window", saveGeometry());
@@ -608,7 +765,7 @@ void Window::closeEvent(QCloseEvent *event) {
     stored.setValue("velocity", velocityBox->isChecked());
     stored.setValue("tempo", tempoBox->isChecked());
     stored.setValue("pedal", pedalBox->isChecked());
-    stored.setValue("tolerance", toleranceBox->currentIndex());
+    stored.setValue("tolerance", tempoChoices->checkedId());
     stored.setValue("repeats", repeatBox->currentIndex());
     QWidget::closeEvent(event);
 }
@@ -624,7 +781,8 @@ static QStringList filesOf(const QMimeData *data) {
 void Window::dragEnterEvent(QDragEnterEvent *event) {
     const auto files = filesOf(event->mimeData());
     const bool forScore = std::ranges::any_of(files, isScore),
-               forPerformance = std::ranges::any_of(files, isPerformance);
+               forPerformance = !listener.hasVideo() &&
+                                (std::ranges::any_of(files, isPerformance) || readLink(event->mimeData()->text()));
     if (busy() || (!forScore && !forPerformance))
         return;
     scoreCard->setWanted(forScore);
@@ -640,6 +798,11 @@ void Window::dragLeaveEvent(QDragLeaveEvent *) {
 void Window::dropEvent(QDropEvent *event) {
     dragLeaveEvent(nullptr);
     // The program that the file comes from must not wait for this one.
-    QTimer::singleShot(0, this, [this, files = filesOf(event->mimeData())] { take(files); });
+    QTimer::singleShot(0, this, [this, files = filesOf(event->mimeData()), text = event->mimeData()->text()] {
+        if (files.isEmpty())
+            askLink(text);
+        else
+            take(files);
+    });
     event->acceptProposedAction();
 }

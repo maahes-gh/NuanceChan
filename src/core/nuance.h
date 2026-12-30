@@ -15,7 +15,7 @@ struct Options {
     bool velocity = true;
     bool tempo = true;
     Pedals pedal = Pedals::WhenPlayed;
-    double tolerance = .02;     // seconds a chord may be off for the sake of fewer tempo marks
+    double tolerance = .02;     // timing scale in seconds for smoothing and placing marks, not an error bound
     bool firstTimeOnly = false; // repeats: take the first time instead of the average
     int part = -1;              // -1 for all but percussion
 };
@@ -32,7 +32,7 @@ struct PedalMark {
 
 struct MeasureReport {
     int strikes = 0, matched = 0;
-    double bpm = 0;                      // average, 0 if never played
+    double bpm = 0, slow = 0, fast = 0;     // written tempo, 0 if never played
     double velocity = 0, soft = 0, loud = 0; // average and range
 };
 
@@ -62,5 +62,7 @@ std::vector<PedalMark> fitPedal(const Score &score, const Performance &performan
                                 int part);
 
 Result analyse(const Score &score, const Performance &performance, const Options &options);
+// Reuse a match only for the same score, performance and part.
+Result interpret(const Score &score, const Performance &performance, const Options &options, Alignment alignment);
 std::string write(const Score &score, const Result &result, const Options &options);
 } // namespace nuance

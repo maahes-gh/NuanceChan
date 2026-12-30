@@ -1,9 +1,11 @@
 #include "widgets.h"
 #include "theme.h"
+#include <QAccessible>
 #include <QPainter>
 #include <QPainterPath>
 #include <QStyleOptionButton>
 #include <QStylePainter>
+#include <QTextDocument>
 #include <cmath>
 #include <numbers>
 
@@ -89,7 +91,8 @@ void Choice::paintEvent(QPaintEvent *event) {
     p.drawPolyline(QPolygonF({middle + QPointF(-4, -2), middle + QPointF(0, 2), middle + QPointF(4, -2)}));
 }
 
-Check::Check(const QString &text) : QCheckBox(text), tick(this, 0, [this] { update(); }) {
+Check::Check(const QString &text, bool checked) : QCheckBox(text), tick(this, checked ? 1 : 0, [this] { update(); }) {
+    setChecked(checked);
     setCursor(Qt::PointingHandCursor);
     connect(this, &QCheckBox::toggled, this,
             [this](bool on) { tick.go(on, on ? 220 : 120, on ? Ease::Enter : Ease::Leave); });
@@ -123,7 +126,7 @@ void Check::paintEvent(QPaintEvent *) {
 
 FileCard::FileCard(Shape s, const QString &name, const QString &words)
     : shape(s), title(name), invitation(words), wanted(this, 0, [this] { update(); }),
-      taken(this, 1, [this] { update(); }) {
+      taken(this, 1, [this] { update(); }), progress(this, 0, [this] { update(); }) {
     setCursor(Qt::PointingHandCursor);
     setMinimumHeight(96);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -131,9 +134,10 @@ FileCard::FileCard(Shape s, const QString &name, const QString &words)
 }
 
 void FileCard::describe() {
-    setAccessibleName(title + (file.isEmpty() ? "" : ": " + file));
+    setAccessibleName(file.isEmpty() ? title + "を選ぶ" : (working ? title : title + "を選び直す") + "　" + file);
     setAccessibleDescription(file.isEmpty() ? invitation : detail);
-    setToolTip(file.isEmpty() ? QString() : file);
+    // The title of a video is anybody's text and must not be taken for markup.
+    setToolTip(Qt::mightBeRichText(file) ? "<p>" + file.toHtmlEscaped() + "</p>" : file);
     update();
 }
 
@@ -141,7 +145,44 @@ void FileCard::invite() {
     file.clear();
     detail.clear();
     problem = false;
+    setWorking(false);
     describe();
+}
+
+// While a file is being made there is nothing to choose.
+void FileCard::setWorking(bool on) {
+    if (working == on)
+        return;
+    working = on;
+    progress.set(0);
+    setCursor(on ? Qt::ArrowCursor : Qt::PointingHandCursor);
+    setFocusPolicy(on ? Qt::NoFocus : Qt::StrongFocus);
+}
+
+void FileCard::work(const QString &name, const QString &about, double part) {
+    setWorking(true);
+    file = name;
+    detail = about;
+    problem = false;
+    if (part < progress.now())
+        progress.set(part);
+    else
+        progress.go(part, 500, Ease::Enter);
+    describe();
+}
+
+QPushButton *FileCard::addButton(const QString &text) {
+    corner = new QPushButton(text, this);
+    corner->setCursor(Qt::PointingHandCursor);
+    return corner;
+}
+
+void FileCard::resizeEvent(QResizeEvent *event) {
+    QPushButton::resizeEvent(event);
+    if (corner) {
+        const QSize size(corner->sizeHint().width(), 26);
+        corner->setGeometry(QRect(QPoint(width() - 9 - size.width(), 9), size));
+    }
 }
 
 void FileCard::show(const QString &name, const QString &about) {
@@ -149,6 +190,7 @@ void FileCard::show(const QString &name, const QString &about) {
     file = name;
     detail = about;
     problem = false;
+    setWorking(false);
     if (fresh) {
         taken.set(0);
         taken.go(1, 600, Ease::Pop);
@@ -156,9 +198,8 @@ void FileCard::show(const QString &name, const QString &about) {
     describe();
 }
 
-void FileCard::showProblem(const QString &name) {
-    file = name;
-    detail = "使えませんでした。クリックして選び直せます。";
+void FileCard::showProblem() {
+    detail = "読み込めませんでした。";
     problem = true;
     describe();
 }
@@ -187,7 +228,7 @@ void FileCard::paintEvent(QPaintEvent *) {
     QColor lit = t.chosen;
     lit.setAlphaF(static_cast<float>(wanted.now()));
     p.setPen(Qt::NoPen);
-    p.setBrush(underMouse() || isDown() ? t.hover : t.fill);
+    p.setBrush((underMouse() || isDown()) && !working ? t.hover : t.fill);
     p.drawRoundedRect(frame, 10, 10);
     p.setBrush(lit);
     p.drawRoundedRect(frame, 10, 10);
@@ -214,14 +255,31 @@ void FileCard::paintEvent(QPaintEvent *) {
         p.drawText(QRectF(text.x(), text.y() + y, text.width(), pixels + 9), Qt::AlignVCenter | Qt::AlignLeft,
                    QFontMetrics(font).elidedText(words, Qt::ElideMiddle, static_cast<int>(text.width())));
     };
-    write(-3, 13, true, t.sign, title);
+    write(-3, 13, true, t.sign, empty ? title + "を選ぶ…" : title);
     if (empty) {
-        write(21, 14, false, t.ink, invitation);
-        write(44, 12, false, t.muted, "クリックして選ぶこともできます");
+        write(20, 14, false, t.ink, "クリックまたはドロップ");
+        write(44, 12, false, t.second, invitation);
     } else {
+        p.setPen(isEnabled() ? t.second : t.muted);
+        if (!working)
+            p.drawText(text.adjusted(0, -3, corner ? -corner->width() : 0, 0), Qt::AlignRight | Qt::AlignTop, "選び直す…");
         write(21, 15, true, t.ink, file);
         write(45, 12, false, problem ? t.alarm : t.second, detail);
     }
+    if (working) {
+        const QRectF track(text.x(), frame.bottom() - 9, text.width(), 3);
+        p.setPen(Qt::NoPen);
+        p.setBrush(t.line);
+        p.drawRoundedRect(track, 1.5, 1.5);
+        p.setBrush(t.data);
+        p.drawRoundedRect(QRectF(track.topLeft(), QSizeF(track.width() * progress.now(), 3)), 1.5, 1.5);
+    }
+}
+
+// Lets a screen reader tell what has changed.
+void announce(QWidget *widget) {
+    QAccessibleEvent event(widget, QAccessible::Alert);
+    QAccessible::updateAccessibility(&event);
 }
 
 Curtain::Curtain(QWidget *window, QPoint point)

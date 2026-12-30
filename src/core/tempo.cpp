@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
 
 namespace nuance {
 namespace {
@@ -16,6 +17,8 @@ struct Moment {
     double beat = 0, time = 0;
     double price = 1; // of a tempo mark at this place
     bool needed = false;
+    bool heard = false;
+    double observed = 0; // time before smoothing, with the same repeat policy
 };
 
 // Seconds per beat before (way < 0) or behind the onset i.
@@ -27,11 +30,126 @@ double paceAround(const std::vector<const Onset *> &heard, const std::vector<dou
     return j == i ? 0 : std::abs(times[j] - times[i]) / far();
 }
 
+// Fit the times themselves. A change in seconds per beat involves just three
+// consecutive times, so the symmetric normal equations have two off-diagonals.
+struct Row {
+    double diagonal = 0, next = 0, second = 0, rhs = 0;
+};
+
+std::vector<double> solve(std::vector<Row> &rows) {
+    const auto n = rows.size();
+    for (size_t i = 0; i + 1 < n; ++i) {
+        const auto &r = rows[i];
+        auto &one = rows[i + 1];
+        const double a = r.next / r.diagonal;
+        one.diagonal -= a * r.next;
+        one.next -= a * r.second;
+        one.rhs -= a * r.rhs;
+        if (i + 2 < n) {
+            auto &two = rows[i + 2];
+            const double b = r.second / r.diagonal;
+            two.diagonal -= b * r.second;
+            two.rhs -= b * r.rhs;
+        }
+    }
+    std::vector<double> times(n + 2);
+    for (size_t i = n; i-- > 0;) {
+        const auto &r = rows[i];
+        times[i] = (r.rhs - r.next * times[i + 1] - r.second * times[i + 2]) / r.diagonal;
+    }
+    times.resize(n);
+    return times;
+}
+
+// Penalise changes of pace, not the speed itself. A constant tempo, however
+// fast or slow, costs nothing. Distances are in quarter notes, not note counts.
+std::vector<double> smoothTimes(const Alignment &a, const std::vector<const Onset *> &heard,
+                                const std::vector<double> &raw, double tolerance) {
+    const auto n = raw.size();
+    if (n < 3 || tolerance <= 0)
+        return raw;
+    // Effective smoothing lengths for the three presets, in quarter notes.
+    // A finer tolerance than the first preset tends towards exact interpolation.
+    const double width = tolerance <= .01 ? .40 * std::pow(tolerance / .01, 2)
+                                          : std::min(1.5, .40 * std::pow(tolerance / .01, .7));
+    const double stiffness = std::pow(width, 4);
+    std::vector<double> gap(n);
+    std::vector<bool> hold(n);
+    // A displacement at the start would shift the entire song. At a repeat
+    // it would also be counted differently on the two sides of the jump.
+    std::set<int> boundary;
+    for (size_t t = 1; t < a.order.size(); ++t)
+        if (a.order[t] != a.order[t - 1] + 1) {
+            boundary.insert(a.order[t]);
+            boundary.insert(a.order[t - 1] + 1);
+        }
+    for (size_t i = 1; i < n; ++i) {
+        gap[i] = (heard[i]->at - heard[i - 1]->at).beats();
+        const double seconds = raw[i] - raw[i - 1];
+        if (seconds < .35)
+            continue;
+        // A long hold shifts everything after it. Keep the pause in its own
+        // interval instead of spreading it over the notes on either side.
+        const double usual = std::max(paceAround(heard, raw, i - 1, -1), paceAround(heard, raw, i, 1));
+        const double expected = gap[i] * usual;
+        hold[i] = usual > 0 && seconds > expected + std::max(.30, expected * .85);
+    }
+    // Half a second is a lot between fast notes and little in a broad ending. Below 120
+    // beats per minute, changes and differences are measured relative to the pace.
+    std::vector<double> slower(n);
+    for (size_t i = 0; i < n; ++i) {
+        const double before = paceAround(heard, raw, i, -1), behind = paceAround(heard, raw, i, 1);
+        slower[i] = std::max(1., (before + behind) / (i == 0 || i + 1 == n ? 1 : 2) / .5);
+    }
+    std::vector<Row> penalty(n);
+    for (size_t i = 1; i + 1 < n; ++i) {
+        // A new pass can have its own pace. Joining slopes across the jump
+        // would bend the end of the first pass towards the next one.
+        const auto turn = static_cast<size_t>(heard[i]->turn);
+        const bool jump = turn && a.order[turn] != a.order[turn - 1] + 1 && heard[i]->at == a.starts[turn];
+        if (jump || hold[i] || hold[i + 1])
+            continue;
+        // Integral of squared change of pace on an irregular grid.
+        const double left = 1 / gap[i], right = 1 / gap[i + 1], centre = -left - right;
+        const double weight = stiffness * 2 / (gap[i] + gap[i + 1]) / (slower[i] * slower[i]);
+        penalty[i - 1].diagonal += weight * left * left;
+        penalty[i - 1].next += weight * left * centre;
+        penalty[i - 1].second += weight * left * right;
+        penalty[i].diagonal += weight * centre * centre;
+        penalty[i].next += weight * centre * right;
+        penalty[i + 1].diagonal += weight * right * right;
+    }
+    std::vector<double> weights(n);
+    for (size_t i = 0; i < n; ++i) {
+        // A run of short notes gets the same say as a few longer notes.
+        const auto turn = static_cast<size_t>(heard[i]->turn);
+        const bool fixed = i == 0 || i + 1 == n ||
+                           (heard[i]->at == a.starts[turn] && boundary.contains(a.order[turn]));
+        weights[i] = fixed ? 1000 : std::min(1., (gap[i] + gap[i + 1]) / 2);
+    }
+    auto times = raw;
+    for (int pass = 0; pass < 4; ++pass) {
+        auto rows = penalty;
+        for (size_t i = 0; i < n; ++i) {
+            // Huber weights limit the pull of an isolated early or late key.
+            const double weight = weights[i] / std::max(1., std::abs(times[i] - raw[i]) / (.020 * slower[i]));
+            rows[i].diagonal += weight;
+            rows[i].rhs = weight * raw[i];
+        }
+        times = solve(rows);
+    }
+    return times;
+}
+
 // The performance as the score needs it: without music that is not in the score, and
 // with a natural time for passages that were not played.
 class Timeline {
   public:
-    Timeline(const Performance &performance, const Alignment &a) {
+    struct Times {
+        double fitted = 0, observed = 0;
+    };
+
+    Timeline(const Performance &performance, const Alignment &a, double tolerance) {
         std::vector<const Onset *> heard;
         std::vector<char> used(performance.sounds.size());
         for (const auto &onset : a.onsets)
@@ -43,6 +161,7 @@ class Timeline {
         std::vector<double> original;
         for (const auto *onset : heard)
             original.push_back(onset->time);
+        auto adjusted = original;
         double shift = 0;
         for (size_t i = 0; i < heard.size(); ++i) {
             if (i) {
@@ -61,24 +180,40 @@ class Timeline {
                 if (usual > 0 && (leftOut || putIn))
                     shift += usual * beats - time;
             }
-            points.push_back({heard[i]->at.beats(), original[i] + shift});
+            adjusted[i] += shift;
         }
-        front = paceAround(heard, original, 0, 1);
-        back = paceAround(heard, original, heard.size() - 1, -1);
+        const auto times = smoothTimes(a, heard, adjusted, tolerance);
+        for (size_t i = 0; i < heard.size(); ++i)
+            points.push_back({heard[i]->at.beats(), {times[i], adjusted[i]}});
+        const auto last = heard.size() - 1;
+        front = {paceAround(heard, times, 0, 1), paceAround(heard, adjusted, 0, 1)};
+        back = {paceAround(heard, times, last, -1), paceAround(heard, adjusted, last, -1)};
     }
-    double operator()(double beat) const {
-        if (beat <= points.front().first)
-            return points.front().second + (beat - points.front().first) * front;
-        if (beat >= points.back().first)
-            return points.back().second + (beat - points.back().first) * back;
-        const auto right = std::ranges::upper_bound(points, beat, {}, &std::pair<double, double>::first);
+    double finalPace() const { return back.fitted; }
+
+    Times operator()(double beat) const {
+        const auto extend = [&](const Point &start, Times pace) {
+            return Times{start.time.fitted + (beat - start.beat) * pace.fitted,
+                         start.time.observed + (beat - start.beat) * pace.observed};
+        };
+        if (beat <= points.front().beat)
+            return extend(points.front(), front);
+        if (beat >= points.back().beat)
+            return extend(points.back(), back);
+        const auto right = std::ranges::upper_bound(points, beat, {}, &Point::beat);
         const auto left = right - 1;
-        return left->second + (beat - left->first) * (right->second - left->second) / (right->first - left->first);
+        const double length = right->beat - left->beat;
+        return extend(*left, {(right->time.fitted - left->time.fitted) / length,
+                              (right->time.observed - left->time.observed) / length});
     }
 
   private:
-    std::vector<std::pair<double, double>> points;
-    double front = .5, back = .5;
+    struct Point {
+        double beat;
+        Times time;
+    };
+    std::vector<Point> points;
+    Times front, back;
 };
 
 // Marks are easiest to live with on bar lines, then on beats.
@@ -91,9 +226,8 @@ double priceOf(const Measure &measure, Fraction inside) {
 
 // The written score as one line in time. A passage that is played several times gets
 // the average of all times.
-std::vector<Moment> writtenLine(const Score &score, const Performance &performance, const Alignment &a,
+std::vector<Moment> writtenLine(const Score &score, const Timeline &timeline, const Alignment &a,
                                 bool firstTimeOnly) {
-    const Timeline timeline(performance, a);
     const auto count = score.measures.size();
     std::vector<std::vector<size_t>> turns(count);
     std::vector<std::map<Fraction, char>> places(count);
@@ -101,15 +235,17 @@ std::vector<Moment> writtenLine(const Score &score, const Performance &performan
         const auto m = static_cast<size_t>(a.order[t]);
         if (!firstTimeOnly || turns[m].empty())
             turns[m].push_back(t);
-        places[m][{}] = 1;
+        places[m][{}] = 0;
     }
     for (const auto &onset : a.onsets)
         if (onset.heard) {
             const auto turn = static_cast<size_t>(onset.turn);
-            places[static_cast<size_t>(a.order[turn])][onset.at - a.starts[turn]] = 1;
+            const auto m = static_cast<size_t>(a.order[turn]);
+            if (!firstTimeOnly || turns[m].front() == turn)
+                places[m][onset.at - a.starts[turn]] = 1;
         }
     std::vector<Moment> line;
-    double time = 0;
+    Timeline::Times time;
     bool broken = true; // the measure before is not the one that is played before
     for (size_t m = 0; m < count; ++m) {
         const auto &measure = score.measures[m];
@@ -121,12 +257,16 @@ std::vector<Moment> writtenLine(const Score &score, const Performance &performan
             const auto next = std::next(place);
             const auto from = place->first, to = next == places[m].end() ? measure.length : next->first;
             const auto tick = measure.tick + from;
-            line.push_back({tick, tick.beats(), time, priceOf(measure, from), broken});
+            line.push_back({tick, tick.beats(), time.fitted, priceOf(measure, from), broken,
+                            place->second != 0, time.observed});
             broken = false;
-            double sum = 0;
-            for (auto t : turns[m])
-                sum += timeline((a.starts[t] + to).beats()) - timeline((a.starts[t] + from).beats());
-            time += sum / static_cast<double>(turns[m].size());
+            const double visits = static_cast<double>(turns[m].size());
+            for (auto t : turns[m]) {
+                const auto start = timeline((a.starts[t] + from).beats());
+                const auto end = timeline((a.starts[t] + to).beats());
+                time.fitted += (end.fitted - start.fitted) / visits;
+                time.observed += (end.observed - start.observed) / visits;
+            }
         }
         // A jump away from here needs a mark where the music goes on.
         for (auto t : turns[m])
@@ -137,7 +277,8 @@ std::vector<Moment> writtenLine(const Score &score, const Performance &performan
                 if (t && a.order[t - 1] != static_cast<int>(m))
                     broken = true;
         if (m + 1 == count || turns[m + 1].empty())
-            line.push_back({measure.tick + measure.length, (measure.tick + measure.length).beats(), time, 0, true});
+            line.push_back({measure.tick + measure.length, (measure.tick + measure.length).beats(),
+                            time.fitted, 0, true, false, time.observed});
     }
     return line;
 }
@@ -164,31 +305,52 @@ std::vector<Moment> playable(const std::vector<Moment> &line) {
     return out;
 }
 
-// The end of the last chord: as long as the keys stayed down, within reason.
-double lastPace(const Performance &performance, const Alignment &a, const Score &score, double usual) {
-    for (auto onset = a.onsets.rbegin(); onset != a.onsets.rend(); ++onset) {
-        if (!onset->heard)
+// Only the last visit has no following attack to tell us how long the chord
+// lasted. Count its extra duration once, even if this measure is repeated.
+void finishChord(const Score &score, const Performance &performance, const Alignment &a,
+                 const Timeline &timeline, bool firstTimeOnly, std::vector<TempoMark> &marks) {
+    const auto &last = a.onsets.back();
+    if (!last.heard || marks.empty() || a.order.back() + 1 != static_cast<int>(score.measures.size()))
+        return;
+    const auto turn = static_cast<size_t>(last.turn);
+    const auto measure = a.order[turn];
+    const auto visits = std::ranges::count(a.order, measure);
+    if (firstTimeOnly && visits > 1)
+        return;
+    const auto tick = score.measures[static_cast<size_t>(measure)].tick + (last.at - a.starts[turn]);
+    if (tick < marks.back().tick)
+        return;
+    double held = 0, beats = 0;
+    for (int i = last.first; i < last.last; ++i) {
+        const auto &strike = a.strikes[static_cast<size_t>(i)];
+        if (strike.sound < 0)
             continue;
-        double held = 0, beats = 0;
-        for (int i = onset->first; i < onset->last; ++i) {
-            const auto &strike = a.strikes[static_cast<size_t>(i)];
-            if (strike.sound < 0)
-                continue;
-            const auto &sound = performance.sounds[static_cast<size_t>(strike.sound)];
-            held = std::max(held, sound.stop - sound.start);
-            for (int n : strike.notes)
-                beats = std::max(beats, score.notes[static_cast<size_t>(n)].length.beats());
-        }
-        return beats > 0 ? std::clamp(held / beats, usual, 3 * usual) : usual;
+        const auto &sound = performance.sounds[static_cast<size_t>(strike.sound)];
+        held = std::max(held, sound.stop - sound.start);
+        for (int n : strike.notes)
+            beats = std::max(beats, score.notes[static_cast<size_t>(n)].length.beats());
     }
-    return usual;
+    if (beats <= 0)
+        return;
+    const double usual = 60 / marks.back().bpm;
+    const double base = visits > 1 ? timeline.finalPace() : usual;
+    const double extra = std::max(0., held / beats - base) / static_cast<double>(visits);
+    const double pace = std::min({usual + extra, 3 * usual, 60 / slowest});
+    if (pace <= usual * 1.02)
+        return;
+    if (tick == marks.back().tick)
+        marks.pop_back();
+    marks.push_back({tick, 60 / pace});
 }
 } // namespace
 
 TempoFit fitTempo(const Score &score, const Performance &performance, const Alignment &a, double tolerance,
                   bool firstTimeOnly) {
-    const auto all = writtenLine(score, performance, a, firstTimeOnly);
+    const Timeline timeline(performance, a, tolerance);
+    const auto all = writtenLine(score, timeline, a, firstTimeOnly);
     const auto line = playable(all);
+    // Leave part of the timing budget for the smoothing above.
+    const double margin = tolerance * .55;
     const auto count = line.size();
     // The cheapest chain of marks. A line from one place to another is allowed when
     // every place between them stays within the tolerance.
@@ -206,8 +368,8 @@ TempoFit fitTempo(const Score &score, const Performance &performance, const Alig
             }
             if (line[k].needed)
                 break;
-            low = std::max(low, (time - tolerance) / way);
-            high = std::min(high, (time + tolerance) / way);
+            low = std::max(low, (time - margin) / way);
+            high = std::min(high, (time + margin) / way);
         }
     }
     std::vector<size_t> chain;
@@ -217,38 +379,29 @@ TempoFit fitTempo(const Score &score, const Performance &performance, const Alig
     std::ranges::reverse(chain);
 
     TempoFit fit;
-    std::vector<std::pair<size_t, double>> paces; // where, seconds per beat
     for (size_t n = 0; n + 1 < chain.size(); ++n) {
         const auto &left = line[chain[n]], &right = line[chain[n + 1]];
+        if (right.time <= left.time) // measures skipped by a jump
+            continue;
         const double pace = (right.time - left.time) / (right.beat - left.beat);
-        paces.push_back({chain[n], std::clamp(pace, 60 / 999., 60 / 5.)});
-    }
-    for (const auto &[at, pace] : paces) {
-        // Stored in beats per second with six decimals, so rounding here does not add up.
-        const double bpm = 60 / pace;
+        const double bpm = 60 / std::clamp(pace, 60 / fastest, 60 / slowest);
         if (fit.marks.empty() || std::abs(fit.marks.back().bpm - bpm) > .005)
-            fit.marks.push_back({line[at].tick, bpm});
+            fit.marks.push_back({left.tick, bpm});
     }
-    // How far the written tempo is from the performance, chord by chord.
+    finishChord(score, performance, a, timeline, firstTimeOnly, fit.marks);
+    // Integrate the actual marks, including any merged or clamped values.
+    // Compare with the unsmoothed attacks; interpolated bar lines are not notes.
     size_t p = 0;
-    for (const auto &m : all) {
-        while (p + 1 < paces.size() && line[paces[p + 1].first].beat <= m.beat)
+    double elapsed = 0;
+    for (size_t i = 0; i < all.size() && !fit.marks.empty(); ++i) {
+        const auto &m = all[i];
+        if (i && m.observed > all[i - 1].observed)
+            elapsed += (m.beat - all[i - 1].beat) * 60 / fit.marks[p].bpm;
+        while (p + 1 < fit.marks.size() && fit.marks[p + 1].tick <= m.tick)
             ++p;
-        const auto &start = line[paces[p].first];
-        fit.places.push_back(m.tick);
-        fit.errors.push_back(std::abs(start.time + (m.beat - start.beat) * paces[p].second - m.time));
-    }
-    // The last chord comes last in the playback only when it is the last one written.
-    const auto &last = a.onsets.back();
-    if (last.heard && !fit.marks.empty() && a.order.back() + 1 == static_cast<int>(score.measures.size())) {
-        const auto turn = static_cast<size_t>(last.turn);
-        const auto tick = score.measures[static_cast<size_t>(a.order[turn])].tick + (last.at - a.starts[turn]);
-        const double usual = 60 / fit.marks.back().bpm;
-        const double pace = lastPace(performance, a, score, usual);
-        if (tick >= fit.marks.back().tick && pace > usual * 1.02) {
-            if (tick == fit.marks.back().tick)
-                fit.marks.pop_back();
-            fit.marks.push_back({tick, 60 / pace});
+        if (m.heard) {
+            fit.places.push_back(m.tick);
+            fit.errors.push_back(std::abs(elapsed - m.observed));
         }
     }
     return fit;

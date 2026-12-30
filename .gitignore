@@ -19,6 +19,10 @@
 /src/core/*
 !/src/core/*.h
 !/src/core/*.cpp
+!/src/listen/
+/src/listen/*
+!/src/listen/transcribe.py
+!/src/listen/requirements.txt
 !/tests/
 /tests/*
 !/tests/*.h
