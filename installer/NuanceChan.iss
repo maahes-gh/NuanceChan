@@ -23,17 +23,35 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 CloseApplications=yes
 WizardStyle=modern
-Compression=lzma2
+Compression=lzma2/ultra64
+LZMAUseSeparateProcess=yes
 SolidCompression=yes
 OutputDir={#Out}
 OutputBaseFilename=NuanceChan-{#Version}-Setup
 VersionInfoVersion={#Version}
 
 [Languages]
+; The language of Windows decides. The first one is for all others.
+Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
+
+[InstallDelete]
+; Version 0.2.0 and earlier brought these along. Nothing uses them.
+#define Unused(str Name) 'Type: files; Name: "{app}\' + Name + '"'
+#emit Unused("Qt6Svg.dll")
+#emit Unused("concrt140.dll")
+#emit Unused("imageformats\qgif.dll")
+#emit Unused("imageformats\qjpeg.dll")
+#emit Unused("imageformats\qsvg.dll")
+#emit Unused("msvcp140_atomic_wait.dll")
+#emit Unused("msvcp140_codecvt_ids.dll")
+#emit Unused("styles\qmodernwindowsstyle.dll")
+#emit Unused("vccorlib140.dll")
+#emit Unused("vcruntime140_threads.dll")
+Type: dirifempty; Name: "{app}\styles"
 
 [Files]
 ; Replace only the files we ship. A custom install folder can contain other files.

@@ -1,4 +1,5 @@
 #include "listener.h"
+#include "language.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -23,12 +24,28 @@
 
 namespace {
 constexpr int allMegabytes = 800; // of all the downloads together
-const QString mute = "動画に音声が入っていないか、読み取れない形式です。";
 constexpr qint64 neededSpace = 2'500'000'000;
 const QString pythonVersion = "3.12.14";
 
 // Fixed versions, so that nothing but these very files can be installed.
 #define DUET "https://huggingface.co/Wayne42/DuET/resolve/27e1ed4d66c5e36fdc656517317ffeb65e6fc58e/"
+
+// Reasons that several steps can have to give up.
+QString mute() {
+    return say("音声が入っていないか、読み取れない形式です。", "There is no sound in it, or it cannot be read.");
+}
+QString readOnly() {
+    return say("採譜ツールのフォルダーに書き込めません。空き容量を確かめてください。",
+               "The folder of the transcription tools cannot be written to. Check the free space.");
+}
+QString unsaved() {
+    return say("採譜ツールを保存できませんでした。空き容量を確かめてください。",
+               "The transcription tools could not be saved. Check the free space.");
+}
+QString offline() {
+    return say("採譜ツールをダウンロードできませんでした。インターネットの接続を確かめて、やり直してください。",
+               "The transcription tools could not be downloaded. Check the internet connection and try again.");
+}
 
 QByteArray resource(const QString &name) {
     QFile file(":/src/listen/" + name);
@@ -60,7 +77,7 @@ QString asFileName(QString title) {
 }
 
 // Any other page. Its address without what only tells who has shared it.
-std::optional<Video> readPage(const QString &text) {
+std::optional<Source> readPage(const QString &text) {
     static const QRegularExpression full(R"(https?://[^\s<>"「」『』【】、。]+)", QRegularExpression::CaseInsensitiveOption),
         bare(R"(^\s*((?:[a-z\d-]+\.)+[a-z]{2,}/\S+)\s*$)", QRegularExpression::CaseInsensitiveOption),
         end(R"([.,;:!?'\])]+$)"),
@@ -97,11 +114,15 @@ std::optional<Video> readPage(const QString &text) {
     if (id.size() > 60) // the name of a file has to stay short
         id = id.left(48) + "-" +
              QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex().left(10);
-    return Video{id, page};
+    return Source{id, page};
 }
 } // namespace
 
-std::optional<Video> readLink(const QString &text) {
+// The files are remembered by their source, since their names follow the scores. The
+// registry does not tell "a" from "A", but the names of videos do.
+static QString memoryOf(const Source &source) { return "heard/" + QString::fromLatin1(source.id.toUtf8().toHex()); }
+
+std::optional<Source> readLink(const QString &text) {
     static const QRegularExpression youTube(
         R"((?<![\w-])(?:youtube(?:-nocookie)?\.com/(?:watch\?(?:[^\s#]*&)?v=|shorts/|live/|embed/)|youtu\.be/)([\w-]{11})(?![\w-]))",
         QRegularExpression::CaseInsensitiveOption);
@@ -111,20 +132,60 @@ std::optional<Video> readLink(const QString &text) {
     static const QRegularExpression lists(R"(^(?:.*\.)?(?:youtube(?:-nocookie)?\.com|youtu\.be|nicovideo\.jp|nico\.ms)$)");
     // These have many ways to write the same video, so the address is written anew.
     if (const auto match = youTube.match(text); match.hasMatch())
-        return Video{match.captured(1), QUrl("https://www.youtube.com/watch?v=" + match.captured(1))};
+        return Source{match.captured(1), QUrl("https://www.youtube.com/watch?v=" + match.captured(1))};
     if (const auto match = niconico.match(text); match.hasMatch()) {
         const auto id = match.captured(1).toLower();
-        return Video{id, QUrl("https://www.nicovideo.jp/watch/" + id)};
+        return Source{id, QUrl("https://www.nicovideo.jp/watch/" + id)};
     }
     const auto other = readPage(text);
-    return other && lists.match(other->page.host()).hasMatch() ? std::nullopt : other;
+    return other && lists.match(other->place.host()).hasMatch() ? std::nullopt : other;
 }
 
-QString heardBefore(const Video &video) {
+bool isSound(const QString &path) {
+    static const QSet<QString> types{"mp3", "wav", "m4a",  "aac", "flac", "ogg", "opus", "wma",
+                                     "aif", "aiff", "caf", "mka", "mp4",  "webm", "mkv", "mov",
+                                     "m4v", "avi", "wmv",  "flv", "3gp",  "ts",  "mpg",  "mpeg"};
+    return types.contains(QFileInfo(path).suffix().toLower());
+}
+
+// A file keeps its name, size and time when it is moved, and gets others with new contents.
+Source readSound(const QString &path) {
+    const QFileInfo file(path);
+    const auto marks = file.fileName() + QString("|%1|%2").arg(file.size()).arg(file.lastModified().toMSecsSinceEpoch());
+    return {QString::fromLatin1(QCryptographicHash::hash(marks.toUtf8(), QCryptographicHash::Sha256).toHex().left(10)),
+            QUrl::fromLocalFile(file.absoluteFilePath())};
+}
+
+QString heardBefore(const Source &source) {
+    if (const auto known = QSettings().value(memoryOf(source)).toString(); QFileInfo(known).isFile())
+        return known;
     for (const auto &file : QDir(performances()).entryInfoList({"*.mid"}, QDir::Files, QDir::Time))
-        if (file.fileName().contains("[" + video.id + "]"))
+        if (file.fileName().contains("[" + source.id + "]")) {
+            QSettings().setValue(memoryOf(source), file.absoluteFilePath()); // its name may change
             return file.absoluteFilePath();
+        }
     return {};
+}
+
+QString putBeside(const QString &midi, const QString &score) {
+    static const QRegularExpression waiting(R"(\[[^\]]+\]( \(\d+\))?$)"); // the name that keep() gives
+    const QFileInfo file(midi);
+    if (file.dir() != QDir(performances()) || !file.completeBaseName().contains(waiting))
+        return midi; // it has found its place before
+    const QFileInfo song(score);
+    const auto base = song.absolutePath() + "/" + song.completeBaseName();
+    QString path;
+    for (int n = 1; path.isEmpty() || QFileInfo::exists(path + ".mid") || QFileInfo::exists(path + ".midi"); ++n)
+        path = base + (n == 1 ? "" : QString(" (%1)").arg(n));
+    path += ".mid";
+    if (!QFile::rename(midi, path))
+        return midi;
+    QSettings stored;
+    stored.beginGroup("heard");
+    for (const auto &key : stored.childKeys())
+        if (stored.value(key) == midi)
+            stored.setValue(key, path);
+    return path;
 }
 
 Listener::Listener(QNetworkAccessManager *manager)
@@ -138,8 +199,9 @@ Listener::Listener(QNetworkAccessManager *manager)
     connect(&cleaning, &QFutureWatcherBase::finished, this, [this] {
         const bool clean = cleaning.result();
         rest();
-        emit maintained(clean ? "採譜ツールを削除しました。"
-                              : "一部のファイルを削除できませんでした。時間をおいてもう一度お試しください。");
+        emit maintained(clean ? say("採譜ツールを削除しました。", "The transcription tools were removed.")
+                              : say("一部のファイルを削除できませんでした。時間をおいてもう一度お試しください。",
+                                    "Some files could not be removed. Try again later."));
     });
 }
 
@@ -163,6 +225,15 @@ bool Listener::ready() const {
     return stamp.open(QFile::ReadOnly) && stamp.readAll() == toolsNeeded();
 }
 
+void dropBallast(const QString &folder) {
+    QDir(folder + "/cache").removeRecursively(); // the packages are in their places
+    const auto torch = folder + "/listen/Lib/site-packages/torch";
+    QDir(torch + "/include").removeRecursively();
+    QDir libraries(torch + "/lib");
+    for (const auto &name : libraries.entryList({"*.lib"}, QDir::Files))
+        libraries.remove(name);
+}
+
 bool Listener::installed() const { return QFileInfo::exists(place("uv.exe")); }
 
 QString Listener::versions() const {
@@ -171,7 +242,7 @@ QString Listener::versions() const {
          {std::tuple{"yt-dlp", "fetch", "yt_dlp"}, {"Transkun", "listen", "transkun"}, {"DuET", "listen", "duet_score"}})
         if (const auto version = versionOf(place(environment), package); !version.isEmpty())
             all << QString("%1 %2").arg(title, version);
-    return all.join("、");
+    return all.join(say("、", ", "));
 }
 
 bool Listener::begin(Step step) {
@@ -183,8 +254,9 @@ bool Listener::begin(Step step) {
     if (!QDir().mkpath(folder) || !lock->tryLock()) {
         const bool taken = lock->error() == QLockFile::LockFailedError;
         lock.reset();
-        emit failed(taken ? "別のNuanceChanが採譜ツールを使っています。終わってからやり直してください。"
-                          : "採譜ツールのフォルダーに書き込めません。空き容量を確かめてください。");
+        emit failed(taken ? say("別のNuanceChanが採譜ツールを使っています。終わってからやり直してください。",
+                                "Another NuanceChan is using the transcription tools. Try again when it is done.")
+                          : readOnly());
         return false;
     }
     show(step, 0);
@@ -214,23 +286,23 @@ void Listener::prepare(Then then) {
         return;
     }
     if (QStorageInfo(folder).bytesAvailable() < neededSpace)
-        return fail("採譜ツールを入れる空き容量が足りません。2.5 GB以上空けてからやり直してください。");
+        return fail(say("採譜ツールを入れる空き容量が足りません。2.5 GB以上空けてからやり直してください。",
+                        "There is not enough space for the transcription tools. Free at least 2.5 GB and try again."));
     QFile::remove(place("ready"));
     QFile list(place("requirements.txt"));
     if (!list.open(QFile::WriteOnly) || list.write(resource("requirements.txt")) < 0)
-        return fail("採譜ツールのフォルダーに書き込めません。空き容量を確かめてください。");
+        return fail(readOnly());
     list.close();
 
     // Read from the end: each step starts the next one.
     const Then finish = [this, then] {
-        // The packages are in their places now. The rest of the cache is only ballast.
-        tidying = QtConcurrent::run([cache = place("cache")] { QDir(cache).removeRecursively(); });
+        tidying = QtConcurrent::run(dropBallast, folder);
         tidying.then(this, [this, then, mine = round] {
             if (mine != round)
                 return; // was cancelled in the meantime
             QSaveFile stamp(place("ready"));
             if (!stamp.open(QFile::WriteOnly) || stamp.write(toolsNeeded()) < 0 || !stamp.commit())
-                return fail("採譜ツールのフォルダーに書き込めません。空き容量を確かめてください。");
+                return fail(readOnly());
             then();
         });
     };
@@ -261,7 +333,7 @@ void Listener::unpack(Then then) {
     QFile::remove(place("uv.zip"));
     QSaveFile file(place("uv.exe"));
     if (program.isEmpty() || !file.open(QFile::WriteOnly) || file.write(program) != program.size() || !file.commit())
-        return fail("採譜ツールのフォルダーに書き込めません。空き容量を確かめてください。");
+        return fail(readOnly());
     then();
 }
 
@@ -282,22 +354,23 @@ void Listener::renew(Then then) {
 void Listener::update() {
     if (busy())
         return;
-    video.reset();
+    source.reset();
     if (!begin(Step::Update))
         return;
     const auto before = versionOf(place("fetch"), "yt_dlp");
     renew([this, before] {
         rest();
         const auto after = versionOf(place("fetch"), "yt_dlp");
-        emit maintained(before == after ? QString("yt-dlp %1は最新です。").arg(after)
-                                        : QString("yt-dlpを%1に更新しました。").arg(after));
+        emit maintained(before == after
+                            ? QString(say("yt-dlp %1は最新です。", "yt-dlp %1 is up to date.")).arg(after)
+                            : QString(say("yt-dlpを%1に更新しました。", "yt-dlp was updated to %1.")).arg(after));
     });
 }
 
 void Listener::remove() {
     if (busy())
         return;
-    video.reset();
+    source.reset();
     if (!begin(Step::Remove))
         return;
     cleaning.setFuture(QtConcurrent::run([folder = folder, last = tidying]() mutable {
@@ -312,42 +385,62 @@ void Listener::remove() {
     }));
 }
 
-// ---- a video -----------------------------------------------------------------
+// ---- a recording --------------------------------------------------------------
 
-void Listener::listen(const Video &wanted) {
+void Listener::listen(const Source &wanted) {
     if (busy())
         return;
-    video = wanted;
-    name.clear();
+    source = wanted;
+    name = source->isFile() ? QFileInfo(source->place.toLocalFile()).completeBaseName() : QString();
     renewed = false;
-    if (!begin(Step::Fetch))
+    const Then start = [this] {
+        if (!settle())
+            return;
+        if (source->isFile())
+            hear(source->place.toLocalFile()); // only read, never moved or changed
+        else
+            fetch();
+    };
+    if (!begin(source->isFile() ? Step::Hear : Step::Fetch))
         return;
     if (ready())
-        fetch();
+        start();
     else
-        prepare([this] { fetch(); });
+        prepare(start);
 }
 
-void Listener::fetch() {
-    show(Step::Fetch, 0);
+// Makes an empty folder for the work.
+bool Listener::settle() {
     // No other window is at work here, so these are the remains of a crash.
     for (const auto &old : QDir(folder).entryList({"work-*"}, QDir::Dirs))
         QDir(place(old)).removeRecursively();
     work = std::make_unique<QTemporaryDir>(place("work-XXXXXX"));
-    const QDir converters(place("listen/Lib/site-packages/imageio_ffmpeg/binaries"));
-    const auto ffmpeg = converters.entryList({"ffmpeg*.exe"}, QDir::Files);
-    if (!work->isValid() || ffmpeg.isEmpty())
-        return fail("採譜ツールが壊れています。右上の「このアプリについて」から削除して、やり直してください。");
+    if (work->isValid() && !converter().isEmpty())
+        return true;
+    fail(say("採譜ツールが壊れています。右上の「このアプリについて」から削除して、やり直してください。",
+             "The transcription tools are damaged. Remove them in \"About this app\" at the top right and try again."));
+    return false;
+}
+
+// ffmpeg, which came along with the other tools
+QString Listener::converter() const {
+    const QDir all(place("listen/Lib/site-packages/imageio_ffmpeg/binaries"));
+    const auto names = all.entryList({"ffmpeg*.exe"}, QDir::Files);
+    return names.isEmpty() ? QString() : all.filePath(names.first());
+}
+
+void Listener::fetch() {
+    show(Step::Fetch, 0);
     run(python("fetch"),
         {"-I", "-X", "utf8", "-m", "yt_dlp", "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-playlist",
          "--js-runtimes", "deno:" + place("fetch/Scripts/deno.exe"), "--ffmpeg-location",
-         converters.filePath(ffmpeg.first()), "--format", "bestaudio/best[acodec!=?none][height<=?720]/best[acodec!=?none]",
+         converter(), "--format", "bestaudio/best[acodec!=?none][height<=?720]/best[acodec!=?none]",
          // A post can have pictures and several videos: the first one with sound is taken.
          "--ignore-errors", "--playlist-items", "1:10", "--max-downloads", "1", "--match-filters",
          "!is_live & duration<=?3600", "--no-simulate", "--newline", "--progress", "--print", "before_dl:@%(title)j",
          "--progress-template",
          "download:@%(progress.downloaded_bytes)s/%(progress.total_bytes,progress.total_bytes_estimate)s", "--output",
-         work->filePath("sound-%(autonumber)s.%(ext)s"), "--", video->page.toString(QUrl::FullyEncoded)},
+         work->filePath("sound-%(autonumber)s.%(ext)s"), "--", source->place.toString(QUrl::FullyEncoded)},
         [this](const QString &line) {
             if (line.startsWith("@\"")) {
                 name = QJsonDocument::fromJson("[" + line.mid(1).toUtf8() + "]").array().first().toString();
@@ -364,27 +457,39 @@ void Listener::fetch() {
                 if (!sound.contains(".part") && !sound.endsWith(".ytdl"))
                     return hear(work->filePath(sound));
             if (ok)
-                return fail("この動画は採譜できません。配信中の動画と、1時間を超える動画には対応していません。");
+                return fail(say("この動画は採譜できません。配信中の動画と、1時間を超える動画には対応していません。",
+                                "This video cannot be transcribed. Live streams and videos longer than an hour are "
+                                "not supported."));
             const auto says = [this](std::initializer_list<const char *> words) {
                 return std::ranges::any_of(
                     words, [this](auto word) { return lastWords.contains(QLatin1String(word), Qt::CaseInsensitive); });
             };
             if (says({"getaddrinfo", "timed out", "Connection", "Failed to resolve"}))
-                return fail("動画に接続できませんでした。インターネットの接続を確かめてください。");
+                return fail(say("動画に接続できませんでした。インターネットの接続を確かめてください。",
+                                "The video could not be reached. Check the internet connection."));
             if (says({"not a bot", "HTTP Error 429", "Too Many Requests"}))
-                return fail("動画のサイトが、続けての利用を一時的に止めています。時間をおいてからやり直してください。");
+                return fail(
+                    say("動画のサイトが、続けての利用を一時的に止めています。時間をおいてからやり直してください。",
+                        "The site has paused further downloads for now. Try again later."));
             if (says({"private", "members", "Sign in", "login", "logged in", "purchase", "premium", "DRM", "country",
                       "authenticat", "authorized", "cookies"}))
-                return fail("この動画は、ログインや購入が必要か、公開の範囲が限られているため使えません。");
+                return fail(
+                    say("この動画は、ログインや購入が必要か、公開の範囲が限られているため使えません。",
+                        "This video cannot be used. It needs a login or a purchase, or is not public everywhere."));
             if (says({"unavailable", "removed", "deleted", "HTTP Error 404"}))
-                return fail("動画が見つかりません。削除されていないか、リンクが正しいかを確かめてください。");
+                return fail(say("動画が見つかりません。削除されていないか、リンクが正しいかを確かめてください。",
+                                "The video was not found. Check that the link is right and the video still exists."));
             if (says({"Requested format is not available"}))
-                return fail(mute);
+                return fail(mute());
             if (says({"Unsupported URL", "No video could be found", "no video in this post", "is not a video"}))
-                return fail("このページから動画を取り出せません。動画か投稿のページのリンクかを確かめてください。"
-                            "新しく対応したサイトなら、右上のⓘでyt-dlpを更新すると使えることがあります。");
+                return fail(say("このページから動画を取り出せません。動画か投稿のページのリンクかを確かめてください。"
+                                "新しく対応したサイトなら、右上のⓘでyt-dlpを更新すると使えることがあります。",
+                                "No video was found on this page. Check that the link leads to a video or a post. "
+                                "If yt-dlp supports the site only since recently, updating it under ⓘ may help."));
             if (std::exchange(renewed, true))
-                return fail("yt-dlpを最新にしても、動画の音声を取り出せませんでした。時間をおいてやり直してください。");
+                return fail(
+                    say("yt-dlpを最新にしても、動画の音声を取り出せませんでした。時間をおいてやり直してください。",
+                        "Even the newest yt-dlp could not get the sound of the video. Try again later."));
             // The site has probably changed, and a newer yt-dlp knows how to deal with it.
             show(Step::Update, 0);
             renew([this] { fetch(); });
@@ -396,7 +501,7 @@ void Listener::hear(const QString &sound) {
     const auto script = work->filePath("transcribe.py"), midi = work->filePath("new.mid"), steps = work->filePath("steps");
     QFile file(script);
     if (!file.open(QFile::WriteOnly) || file.write(resource("transcribe.py")) < 0 || !QDir().mkpath(steps))
-        return fail("採譜ツールのフォルダーに書き込めません。空き容量を確かめてください。");
+        return fail(readOnly());
     file.close();
     auto outcome = std::make_shared<QJsonObject>();
     run(
@@ -411,13 +516,16 @@ void Listener::hear(const QString &sound) {
         [this, outcome, midi](bool ok) {
             const auto problem = (*outcome)["problem"].toString();
             if (problem == "mute")
-                return fail(mute);
+                return fail(mute());
             if (problem == "long")
-                return fail("1時間を超える動画は採譜できません。");
+                return fail(say("1時間を超える録音や動画は採譜できません。",
+                                "Recordings longer than an hour cannot be transcribed."));
             if (!problem.isEmpty())
-                return fail("音符を聞き取れませんでした。ピアノの演奏が入った動画を使ってください。");
+                return fail(say("音符を聞き取れませんでした。ピアノの演奏が入ったものを使ってください。",
+                                "No notes were heard. Use a recording of a piano."));
             if (!ok || !outcome->contains("done"))
-                return fail("採譜できませんでした。ほかのアプリを閉じてメモリーを空けてから、やり直してください。");
+                return fail(say("採譜できませんでした。ほかのアプリを閉じてメモリーを空けてから、やり直してください。",
+                                "The transcription failed. Close other apps to free memory and try again."));
             keep(midi, (*outcome)["done"] == "score");
         });
 }
@@ -425,13 +533,15 @@ void Listener::hear(const QString &sound) {
 // Only the MIDI file stays. The sound goes away together with the folder.
 void Listener::keep(const QString &midi, bool tidy) {
     const QDir target(performances());
-    const auto base = (asFileName(name) + " [" + video->id + "]").trimmed();
+    const auto base = (asFileName(name) + " [" + source->id + "]").trimmed();
     QString path;
     for (int n = 1; path.isEmpty() || QFileInfo::exists(path); ++n)
         path = target.filePath(base + (n == 1 ? "" : QString(" (%1)").arg(n)) + ".mid");
     if (!target.mkpath(".") || !QFile::copy(midi, path))
-        return fail("採譜したMIDIを保存できませんでした。" + QDir::toNativeSeparators(target.path()) +
-                    "に書き込めるか確かめてください。");
+        return fail(QString(say("採譜したMIDIを保存できませんでした。%1に書き込めるか確かめてください。",
+                                "The transcribed MIDI could not be saved. Check that %1 can be written to."))
+                        .arg(QDir::toNativeSeparators(target.path())));
+    QSettings().setValue(memoryOf(*source), path);
     rest();
     emit finished(path, tidy);
 }
@@ -458,7 +568,7 @@ void Listener::download(const Item &item, Then then) {
     auto load = std::make_shared<Load>();
     load->file.setFileName(path + ".part");
     if (!QDir().mkpath(QFileInfo(path).path()) || !load->file.open(QFile::WriteOnly))
-        return fail("採譜ツールのフォルダーに書き込めません。空き容量を確かめてください。");
+        return fail(readOnly());
     if (!network)
         network = new QNetworkAccessManager(this);
     QNetworkRequest request{QUrl(item.address)};
@@ -485,14 +595,15 @@ void Listener::download(const Item &item, Then then) {
         load->stored = load->stored && load->file.write(end) == end.size() && load->file.flush();
         load->file.close();
         if (!load->stored)
-            return fail("採譜ツールを保存できませんでした。空き容量を確かめてください。");
+            return fail(unsaved());
         if (last->error() != QNetworkReply::NoError)
-            return fail("採譜ツールをダウンロードできませんでした。インターネットの接続を確かめて、やり直してください。");
+            return fail(offline());
         if (load->size != item.size || load->hash.result().toHex() != item.hash)
-            return fail("採譜ツールの内容が、配布されているものと違います。時間をおいてやり直してください。");
+            return fail(say("採譜ツールの内容が、配布されているものと違います。時間をおいてやり直してください。",
+                            "The downloaded tools differ from the published ones. Try again later."));
         QFile::remove(path);
         if (!load->file.rename(path))
-            return fail("採譜ツールを保存できませんでした。空き容量を確かめてください。");
+            return fail(unsaved());
         then();
     });
 }
@@ -514,7 +625,7 @@ void Listener::uv(const QStringList &arguments, int size, Then then) {
         },
         [this, before, size, then](bool ok) {
             if (!ok)
-                return fail("採譜ツールをダウンロードできませんでした。インターネットの接続を確かめて、やり直してください。");
+                return fail(offline());
             megabytes = before + size;
             if (now == Step::Prepare)
                 show(now, megabytes / allMegabytes);
@@ -578,7 +689,9 @@ void Listener::run(const QString &program, const QStringList &arguments, std::fu
         if (error != QProcess::FailedToStart)
             return; // finished() follows
         std::exchange(process, nullptr)->deleteLater();
-        fail("採譜ツールを起動できませんでした。右上の「このアプリについて」から削除して、やり直してください。");
+        fail(say("採譜ツールを起動できませんでした。右上の「このアプリについて」から削除して、やり直してください。",
+                 "The transcription tools could not be started. Remove them in \"About this app\" at the top right "
+                 "and try again."));
     });
     process->start(program, arguments);
 }
@@ -590,11 +703,12 @@ void Listener::show(Step step, double part) {
 }
 
 double Listener::part() const {
+    const double fetched = source && source->isFile() ? 0 : .05;
     switch (now) { // roughly the share of the time that each step takes
     case Step::Fetch:
-        return .05 * done;
+        return fetched * done;
     case Step::Hear:
-        return .05 + .65 * done;
+        return fetched + (.7 - fetched) * done;
     case Step::Understand:
         return .7 + .3 * done;
     default:
@@ -603,22 +717,22 @@ double Listener::part() const {
 }
 
 QString Listener::report() const {
-    const auto percent = QString("　%1%").arg(qBound(0, static_cast<int>(part() * 100), 100));
+    const auto percent = QString(say("　%1%", " %1%")).arg(qBound(0, static_cast<int>(part() * 100), 100));
     switch (now) {
     case Step::Idle:
         return {};
     case Step::Prepare:
-        return "採譜ツールを準備しています…" + percent;
+        return say("採譜ツールを準備しています…", "Setting up the transcription tools…") + percent;
     case Step::Update:
-        return "yt-dlpの新しい版を確認しています…";
+        return say("yt-dlpの新しい版を確認しています…", "Looking for a newer yt-dlp…");
     case Step::Remove:
-        return "採譜ツールを削除しています…";
+        return say("採譜ツールを削除しています…", "Removing the transcription tools…");
     case Step::Fetch:
-        return "動画の音声をダウンロードしています…" + percent;
+        return say("動画の音声をダウンロードしています…", "Downloading the sound…") + percent;
     case Step::Hear:
-        return "音符とペダルを聞き取っています…" + percent;
+        return say("音符とペダルを聞き取っています…", "Listening for notes and pedal…") + percent;
     case Step::Understand:
-        return "拍に合わせてペダルを整えています…" + percent;
+        return say("拍に合わせてペダルを整えています…", "Fitting the pedal to the beat…") + percent;
     }
     return {};
 }

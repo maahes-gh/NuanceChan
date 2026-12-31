@@ -7,7 +7,9 @@ namespace nuance {
 namespace {
 bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 
-[[noreturn]] void damaged() { throw Problem("楽譜の中身(XML)が壊れています。"); }
+[[noreturn]] void damaged() {
+    throw Problem(say("楽譜の中身(XML)が壊れています。", "The contents of the score (XML) are damaged."));
+}
 
 int toInt(std::string_view text, int fallback) {
     int value = fallback;

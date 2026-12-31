@@ -342,6 +342,38 @@ void finishChord(const Score &score, const Performance &performance, const Align
         marks.pop_back();
     marks.push_back({tick, 60 / pace});
 }
+
+// The cheapest chain of marks from the first place to the last. A line from one place to
+// another is allowed when every place between them stays within the margin.
+std::vector<size_t> cheapestChain(const std::vector<Moment> &line, double margin) {
+    const auto count = line.size();
+    std::vector<double> cost(count, std::numeric_limits<double>::max());
+    std::vector<size_t> from(count);
+    cost[0] = 0;
+    for (size_t i = 0; i + 1 < count; ++i) {
+        double low = 0, high = std::numeric_limits<double>::max(); // slopes that suit all places so far
+        for (size_t k = i + 1; k < count && low <= high; ++k) {
+            const double way = line[k].beat - line[i].beat, time = line[k].time - line[i].time;
+            if ((time >= low * way && time <= high * way) || k == i + 1) {
+                if (const double sum = cost[i] + line[i].price; sum < cost[k])
+                    cost[k] = sum, from[k] = i;
+            }
+            if (line[k].needed)
+                break;
+            // An even performance has long lines, and a division takes longer than all the rest.
+            if (time - margin > low * way)
+                low = (time - margin) / way;
+            if (time + margin < high * way)
+                high = (time + margin) / way;
+        }
+    }
+    std::vector<size_t> chain;
+    for (size_t k = count - 1; k; k = from[k])
+        chain.push_back(k);
+    chain.push_back(0);
+    std::ranges::reverse(chain);
+    return chain;
+}
 } // namespace
 
 TempoFit fitTempo(const Score &score, const Performance &performance, const Alignment &a, double tolerance,
@@ -350,33 +382,7 @@ TempoFit fitTempo(const Score &score, const Performance &performance, const Alig
     const auto all = writtenLine(score, timeline, a, firstTimeOnly);
     const auto line = playable(all);
     // Leave part of the timing budget for the smoothing above.
-    const double margin = tolerance * .55;
-    const auto count = line.size();
-    // The cheapest chain of marks. A line from one place to another is allowed when
-    // every place between them stays within the tolerance.
-    std::vector<double> cost(count, std::numeric_limits<double>::max());
-    std::vector<size_t> from(count);
-    cost[0] = 0;
-    for (size_t i = 0; i + 1 < count; ++i) {
-        double low = 0, high = std::numeric_limits<double>::max(); // slopes that suit all places so far
-        for (size_t k = i + 1; k < count && low <= high; ++k) {
-            const double way = line[k].beat - line[i].beat, time = line[k].time - line[i].time;
-            const double slope = time / way;
-            if ((slope >= low && slope <= high) || k == i + 1) {
-                if (const double sum = cost[i] + line[i].price; sum < cost[k])
-                    cost[k] = sum, from[k] = i;
-            }
-            if (line[k].needed)
-                break;
-            low = std::max(low, (time - margin) / way);
-            high = std::min(high, (time + margin) / way);
-        }
-    }
-    std::vector<size_t> chain;
-    for (size_t k = count - 1; k; k = from[k])
-        chain.push_back(k);
-    chain.push_back(0);
-    std::ranges::reverse(chain);
+    const auto chain = cheapestChain(line, tolerance * .55);
 
     TempoFit fit;
     for (size_t n = 0; n + 1 < chain.size(); ++n) {

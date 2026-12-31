@@ -2,6 +2,7 @@
 !/.gitattributes
 !/.gitignore
 !/README.md
+!/README.en.md
 !/LICENSE
 !/CMakeLists.txt
 !/build.ps1

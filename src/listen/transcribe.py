@@ -17,7 +17,7 @@ from pathlib import Path
 
 TICKS = 960  # per quarter note
 LIFT = 20  # the pedal comes up this many ticks before it goes down again
-LONGEST = 3600  # seconds. Not every site tells beforehand how long a video is
+LONGEST = 3600  # seconds. Neither every site nor every file tells its length beforehand
 KEYS = ["Cb", "Gb", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#"]
 
 
@@ -34,7 +34,9 @@ def decode(sound, target, rate):
     import numpy as np
 
     done = subprocess.run(
-        [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-v", "error", "-i", str(sound), "-map", "0:a:0",
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-v", "error",
+         "-protocol_whitelist", "file",  # a playlist in disguise must not reach the network
+         "-i", str(sound), "-map", "0:a:0",
          "-vn", "-c:a", "pcm_s16le", "-ar", str(rate), "-t", str(LONGEST + 2), str(target)],
         stdin=subprocess.DEVNULL)
     if done.returncode or not target.is_file():

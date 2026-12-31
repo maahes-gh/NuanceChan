@@ -6,8 +6,28 @@
 namespace nuance {
 using std::size_t;
 
+// Voices that meet on one key are one stroke of the player. If all of them sounded, it
+// would be too loud, so only the longest note does, or the first of equally long ones.
+std::vector<char> findSpare(const Score &score, const Alignment &a) {
+    std::vector<char> out(score.notes.size());
+    const auto noteOf = [&](int i) -> const Note & { return score.notes[static_cast<size_t>(i)]; };
+    for (const auto &strike : a.strikes)
+        for (int n : strike.notes)
+            out[static_cast<size_t>(n)] = std::ranges::any_of(strike.notes, [&](int other) {
+                const auto &mine = noteOf(n), &its = noteOf(other);
+                // Every instrument has a key of its own.
+                return its.part == mine.part &&
+                       (its.length > mine.length || (its.length == mine.length && other < n));
+            });
+    // The rest of a tie could sound by itself, for example with a tremolo.
+    for (size_t i = 0; i < out.size(); ++i)
+        if (const auto &note = score.notes[i]; note.tied && note.tieStart >= 0)
+            out[i] = out[static_cast<size_t>(note.tieStart)];
+    return out;
+}
+
 std::vector<int> fitVelocities(const Score &score, const Performance &performance, const Alignment &a,
-                               bool firstTimeOnly) {
+                               const std::vector<char> &spare, bool firstTimeOnly) {
     std::vector<double> sum(score.notes.size());
     std::vector<int> count(score.notes.size());
     for (const auto &strike : a.strikes) {
@@ -15,7 +35,7 @@ std::vector<int> fitVelocities(const Score &score, const Performance &performanc
             continue;
         for (int n : strike.notes) {
             const auto i = static_cast<size_t>(n);
-            if (firstTimeOnly && count[i])
+            if (spare[i] || (firstTimeOnly && count[i]))
                 continue;
             sum[i] += performance.sounds[static_cast<size_t>(strike.sound)].velocity;
             ++count[i];
@@ -40,7 +60,7 @@ std::vector<int> fitVelocities(const Score &score, const Performance &performanc
         asked[static_cast<size_t>(noteOf(k).part)] = 1;
     for (size_t i = 0; i < out.size(); ++i) {
         const auto &note = score.notes[i];
-        if (count[i] || note.silent || note.tied || !asked[static_cast<size_t>(note.part)])
+        if (count[i] || spare[i] || note.silent || note.tied || !asked[static_cast<size_t>(note.part)])
             continue;
         double weight = 0, total = 0;
         auto nearest = std::ranges::lower_bound(known, note.tick - Fraction{1, 1}, {},

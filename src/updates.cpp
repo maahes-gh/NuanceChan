@@ -35,6 +35,14 @@ void Updates::start() {
         check();
 }
 
+void Updates::resume(const Updates &before) {
+    if (before.status == State::Checking)
+        return check(); // its answer will not come any more
+    status = before.status;
+    release = before.release;
+    emit changed();
+}
+
 void Updates::check() {
     if (status == State::Checking)
         return;

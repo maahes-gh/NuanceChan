@@ -25,6 +25,7 @@ struct Onset {
     double early = 0, late = 0; // the first and the last note of the chord
     int support = 0;         // how many notes speak for the time
     bool heard = false;      // time comes from matched notes
+    bool apart = false;      // a rest, a cut or other music lies between this and the heard place before
 };
 
 struct Alignment {

@@ -3,22 +3,28 @@ NuanceChan
   License: GNU General Public License version 3 (NuanceChan.txt)
 
 NuanceChanは次のソフトウェアを使っています。ライセンスの全文はこのフォルダーにあります。
+NuanceChan uses the software below. The full licenses are in this folder.
 
 Qt 6.8.3 (Core, Gui, Widgets, Svg, Concurrent, Network, Schannel TLS backend)
   Copyright (C) The Qt Company Ltd. and other contributors.
   License: GNU Lesser General Public License version 3 (lgpl-3.0.txt, gpl-3.0.txt)
   Source:  https://download.qt.io/archive/qt/6.8/6.8.3/
   ライブラリーは変更を加えていない独立したDLLです。互換性のあるものに差し替えられます。
+  The libraries are separate, unmodified DLLs. You can replace them with compatible ones.
 
 Microsoft Visual C++ Runtime
   Copyright (c) Microsoft Corporation. Distributed under the Microsoft Visual
   Studio license terms for redistributable code.
 
-動画から採譜するときにダウンロードするもの
+採譜するときにダウンロードするもの
+Downloaded when you transcribe a recording or a video
 ------------------------------------------
-次のソフトウェアはインストーラーに入っていません。「動画のリンク…」を初めて使うときに、
+次のソフトウェアはインストーラーに入っていません。録音や動画を初めて採譜するときに、
 NuanceChanが配布元から取得し、利用者のフォルダー(%LOCALAPPDATA%\NuanceChan)に置きます。
 それぞれのライセンスは、取得したパッケージの中にあります。
+The installer does not contain the software below. NuanceChan downloads it from its
+publishers for your first transcription and keeps it in your user folder
+(%LOCALAPPDATA%\NuanceChan). Each package contains its own license.
 
 uv 0.14.0
   Copyright (c) Astral Software Inc.
@@ -42,16 +48,19 @@ Transkun 2.0.1
   Source:  https://github.com/Yujia-Yan/Transkun
 DuET (duet-score 0.1.0)
   Source:  https://github.com/wei-zeng98/DuET
-  License: MIT (プログラム)
-           Creative Commons Attribution-NonCommercial 4.0 International (学習済みモデル)
+  License: MIT (プログラム / program)
+           Creative Commons Attribution-NonCommercial 4.0 International (学習済みモデル / model)
            学習済みモデルを商用の目的で使うことはできません。
+           The model may not be used for commercial purposes.
            https://creativecommons.org/licenses/by-nc/4.0/
 PyTorch, torchaudio, NumPy, SciPy, pandas
   License: BSD-3-Clause
-FFmpeg (imageio-ffmpegが配布する実行ファイル)
+FFmpeg (imageio-ffmpegが配布する実行ファイル / the binary from imageio-ffmpeg)
   License: GNU General Public License version 3
   Source:  https://ffmpeg.org/
 ほかのPythonパッケージの名前と版は、ソースコードのsrc/listen/requirements.txtにあります。
+The names and versions of the other Python packages are in src/listen/requirements.txt
+in the source code.
 
 Inno Setup made the installer.
   Copyright (C) 1997-2026 Jordan Russell. Portions Copyright (C) 2000-2026 Martijn Laan.

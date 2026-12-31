@@ -37,16 +37,26 @@ try {
         }
         cmake --install "$OutDir/build" --config Release --prefix $app
         if ($LASTEXITCODE) { throw 'コピーに失敗しました。' }
-        & "$QtDir/bin/windeployqt.exe" --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-opengl-sw --skip-plugin-types generic,iconengines,networkinformation --include-plugins qschannelbackend --exclude-plugins qopensslbackend,qcertonlybackend "$app/NuanceChan.exe"
+        & "$QtDir/bin/windeployqt.exe" --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-opengl-sw --no-svg --skip-plugin-types generic,iconengines,networkinformation,styles --include-plugins qschannelbackend --exclude-plugins qgif,qjpeg,qsvg,qopensslbackend,qcertonlybackend "$app/NuanceChan.exe"
         if ($LASTEXITCODE) { throw 'Qtの配置に失敗しました。' }
-        foreach ($file in 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'platforms/qwindows.dll',
+        foreach ($file in 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'platforms/qwindows.dll', 'imageformats/qico.dll',
                           'Qt6Network.dll', 'tls/qschannelbackend.dll') {
             if (!(Test-Path -LiteralPath "$app/$file")) { throw "配布に必要な $file が見つかりません。" }
         }
         # Visual C++ランタイムも並べて置き、開発環境のないPCでも起動できるようにする。
         $runtime = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
         if (!$runtime) { throw 'Visual C++ランタイムが見つかりません。' }
-        Copy-Item "$runtime/*.dll" $app
+        # アプリとQtのどのファイルにも名前が出てこないものは使われないので、置かない。
+        do {
+            $text = (Get-ChildItem $app -Recurse -File | ForEach-Object {
+                [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($_.FullName))
+            }) -join "`n"
+            $more = Get-ChildItem "$runtime/*.dll" | Where-Object {
+                !(Test-Path -LiteralPath "$app/$($_.Name)") -and
+                $text.IndexOf($_.Name, [StringComparison]::OrdinalIgnoreCase) -ge 0
+            }
+            $more | Copy-Item -Destination $app
+        } while ($more)
     }
     if ($Installer) {
         $inno = @($InnoSetup, "$PSScriptRoot/out/inno/ISCC.exe", "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe",

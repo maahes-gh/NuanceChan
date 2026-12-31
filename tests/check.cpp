@@ -222,13 +222,10 @@ void repeats() {
 }
 
 // The heart of it: does every sound find its note again?
-void matching(const Player &player, double share) {
-    const Score score(buildScore(samplePiece()));
-    const auto plan = planOf(score);
-    const auto recording = perform(score, plan, player);
+// The share of the played notes that find their own sound.
+double matchedShare(const Score &score, const Recording &recording) {
     const auto performance = load(recording);
     const auto a = align(score, performance);
-    CHECK(a.strikes.size() == plan.strikes.size());
     // Sorting in the file can swap keys that fall on one tick, so compare key and time.
     std::map<int, int> expected;
     for (size_t i = 0; i < recording.notes.size(); ++i)
@@ -240,7 +237,11 @@ void matching(const Player &player, double share) {
         right += sound >= 0 && std::abs(performance.sounds[static_cast<size_t>(sound)].start -
                                         recording.notes[static_cast<size_t>(note)].start) < .002;
     }
-    const double reached = static_cast<double>(right) / static_cast<double>(expected.size());
+    return static_cast<double>(right) / static_cast<double>(expected.size());
+}
+void matching(const Player &player, double share) {
+    const Score score(buildScore(samplePiece()));
+    const double reached = matchedShare(score, perform(score, planOf(score), player));
     if (!CHECK(reached >= share))
         std::cerr << "  only " << 100 * reached << "%\n";
 }
@@ -256,6 +257,84 @@ void matchingRough() {
 void matchingSpeed() {
     matching({.beat = .3}, .99);
     matching({.beat = 1.1}, .99);
+}
+
+// The player stops for a moment, leaves out a passage or plays something of their own.
+// The notes around it are found all the same.
+void breaks() {
+    const Score score(buildScore(samplePiece()));
+    const auto plan = planOf(score);
+    for (unsigned seed = 1; seed <= 6; ++seed) {
+        const auto whole = perform(score, plan, {.seed = seed, .rubato = .15, .missing = .02, .wrong = .02});
+        auto edge = [&](size_t i) { // not in the middle of a chord
+            while (whole.notes[i].start - whole.notes[i - 1].start < .07)
+                --i;
+            return i;
+        };
+        const size_t from = edge(60 + 40 * seed), to = edge(from + 60);
+        const auto later = [&](double seconds, size_t first, size_t start) {
+            Recording r;
+            for (size_t i = 0; i < whole.notes.size(); ++i) {
+                if (i >= start && i < first)
+                    continue;
+                auto note = whole.notes[i];
+                if (i >= start)
+                    note.start += seconds, note.stop += seconds;
+                r.notes.push_back(note);
+                r.strikeOf.push_back(whole.strikeOf[i]);
+            }
+            return r;
+        };
+        const auto own = [&](size_t place) { // eight seconds that are not in the score
+            auto r = later(8, place, place);
+            for (int i = 0; i < 24; ++i) {
+                const double start = whole.notes[place].start + .3 + .3 * i;
+                r.notes.push_back({start, start + .2, 50 + i * 7 % 31, 70});
+                r.strikeOf.push_back(-1);
+            }
+            return r;
+        };
+        const auto paused = later(3, from, from);
+        const auto cut = later(whole.notes[from].start - whole.notes[to].start, to, from);
+        CHECK(matchedShare(score, paused) > .99);
+        CHECK(matchedShare(score, cut) > .98);
+        CHECK(matchedShare(score, own(from)) > .98);
+        CHECK(matchedShare(score, own(0)) > .98); // an introduction
+    }
+}
+
+// The smallest pieces, and the same key over and over.
+void smallAndEven() {
+    const Score two(buildScore({{{"60/2 62/2"}, "", ""}}));
+    const auto a = align(two, load({{{0, .5, 60, 80}, {1, 1.5, 62, 80}}, {}, {}}));
+    CHECK(a.matched() == 2 && a.onsets.size() == 2);
+    CHECK(!problemOf([&] { align(two, load({{{0, .5, 60, 80}}, {}, {}})); }).empty());
+
+    const Score score(buildScore(std::vector<Bar>(120, {{"60/16 60/16 60/16 60/16 60/8 60/8 60/2"}, "", ""})));
+    const auto plan = planOf(score);
+    CHECK(matchedShare(score, perform(score, plan, {.rubato = .1})) == 1);
+    CHECK(matchedShare(score, perform(score, plan, {.rubato = 0, .spread = 0})) == 1);
+}
+
+// A finger hits the key of the next note. The note itself comes later, and counts.
+void slips() {
+    const std::vector<int> tune{60, 64, 62, 65, 64, 67, 65, 69, 67, 71, 69, 72, 71, 74, 72, 76};
+    std::vector<Bar> bars;
+    for (size_t i = 0; i < tune.size(); i += 4) {
+        std::string text;
+        for (size_t k = i; k < i + 4; ++k)
+            text += std::to_string(tune[k]) + "/4 ";
+        bars.push_back({{text}, "", ""});
+    }
+    const Score score(buildScore(bars));
+    for (size_t slip = 3; slip < 12; ++slip) {
+        std::vector<Played> notes;
+        for (size_t i = 0; i < tune.size(); ++i)
+            notes.push_back({.8 * double(i), .8 * double(i) + .5, tune[i == slip ? i + 1 : i], 80});
+        const auto a = align(score, load({notes, {}, {}}));
+        CHECK(a.strikes[slip + 1].sound == static_cast<int>(slip) + 1);
+        CHECK(std::abs(a.onsets[slip + 1].time - .8 * double(slip + 1)) < .01);
+    }
 }
 
 void nothingInCommon() {
@@ -535,12 +614,56 @@ void writing() {
                   "<!--keep-->") == 1);
 }
 
+// Where voices share a key, only the longest note sounds.
+void sharedKeys() {
+    const auto text = buildScore({
+        {{"60/4 62/4 64/4 65/4|60/2 64/2", "48/1"}, "", ""},
+        {{"67/4 69/4 71/2|67/4 r/4 71/4 r/4", "67/2 50/2"}, "", ""}, // the longest is in the other staff
+        {{"72/4 70/4 74/2~|72/2 74/2", "52/1"}, "", ""},             // a tie makes a note longer than it looks
+        {{"~74/4 76/4 77/4 r/4|79/4~ ~79/4 r/2|79/1", "53/1"}, "", ""},
+        {{"84/1|84/1", "55/1"}, "", ""},          // of equal ones the first
+        {{"g81/16 81/2 83/2", "57/1"}, "", ""}}); // the small note sounds before the other
+    const Score score(text);
+    const auto performance = load(perform(score, planOf(score), {}));
+    const auto after = write(score, analyse(score, performance, {}), {});
+    // Measure, pitch, staff and voice. The rest of a silent tie is silent, too.
+    const auto silent = [](const std::string &file) {
+        const Score s(file);
+        std::string out;
+        for (const auto &note : s.notes)
+            if (note.silent)
+                out += std::to_string(note.measure + 1) + ":" + std::to_string(note.pitch) + "/" +
+                       std::to_string(note.staff) + std::to_string(note.voice) + (note.tied ? "~ " : " ");
+        return out;
+    };
+    CHECK(silent(text).empty());
+    CHECK(silent(after) == "1:60/00 1:64/00 2:67/00 2:67/01 2:71/01 3:72/00 3:74/01 4:79/01 4:79/01~ 5:84/01 ");
+    // A second time nothing changes, not even where keys are missing: a silent note says
+    // nothing about its surroundings.
+    for (const double missing : {0., .3}) {
+        const auto some = load(perform(score, planOf(score), {.missing = missing}));
+        const auto once = write(score, analyse(score, some, {}), {});
+        const Score again(once);
+        CHECK(write(again, analyse(again, some, {}), {}) == once);
+    }
+    // Another instrument has a key of its own.
+    auto duo = text;
+    duo.insert(duo.find("<Staff>", duo.find("</Staff>")), "</Part><Part id=\"2\">");
+    const Score two(duo);
+    CHECK(two.parts.size() == 2);
+    CHECK(silent(write(two, analyse(two, performance, {}), {})).starts_with("1:60/00 1:64/00 2:67/01 2:71/01 "));
+    // The velocities would make it too loud. Without them nothing is switched off.
+    const Options without{.velocity = false};
+    CHECK(silent(write(score, analyse(score, performance, without), without)).empty());
+}
+
 // One pedal ends where the next begins, in the middle of a long chord.
 void pedalsInARow() {
     const Score score(buildScore(std::vector<Bar>(2, {{"60/1"}, "", ""})));
     Result r;
     r.writesPedal = true;
     r.velocities.assign(score.notes.size(), 0);
+    r.spare.assign(score.notes.size(), 0);
     r.pedals = {{{0, 1}, {3, 8}, 0}, {{3, 8}, {5, 8}, 0}, {{5, 8}, {2, 1}, 0}};
     const auto once = write(score, r, {});
     const Score again(once);
@@ -587,11 +710,12 @@ int main(int argc, char **argv) {
         {"ensemble", ensemble},
         {"repeats", repeats},             {"matching-clean", matchingClean},
         {"matching-rough", matchingRough}, {"matching-speed", matchingSpeed},
-        {"nothing-in-common", nothingInCommon}, {"tempo", tempo}, {"uneven-notes", unevenNotes},
+        {"breaks", breaks}, {"small-and-even", smallAndEven},
+        {"slips", slips}, {"nothing-in-common", nothingInCommon}, {"tempo", tempo}, {"uneven-notes", unevenNotes},
         {"tempo-changes", tempoChanges},
         {"dense-tempo", denseTempo}, {"repeated-ending", repeatedEnding}, {"broad-ending", broadEnding},
         {"velocities", velocities},       {"pedal", pedal},
-        {"writing", writing}, {"pedals-in-a-row", pedalsInARow},            {"choices", choices},
+        {"writing", writing}, {"shared-keys", sharedKeys}, {"pedals-in-a-row", pedalsInARow},            {"choices", choices},
         {"pauses", pauses}};
     for (const auto &[name, run] : all) {
         if (argc > 1 && std::string(argv[1]) != name)

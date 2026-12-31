@@ -39,6 +39,7 @@ struct MeasureReport {
 struct Result {
     Alignment alignment;
     std::vector<int> velocities; // for each note of the score, 0 to leave it alone
+    std::vector<char> spare;     // whether another voice sounds in its place
     std::vector<TempoMark> tempos;
     std::vector<PedalMark> pedals;
     bool writesPedal = false; // whether the score's pedal is switched off
@@ -49,8 +50,9 @@ struct Result {
 };
 
 // Each step in a file of its own.
+std::vector<char> findSpare(const Score &score, const Alignment &alignment);
 std::vector<int> fitVelocities(const Score &score, const Performance &performance, const Alignment &alignment,
-                               bool firstTimeOnly);
+                               const std::vector<char> &spare, bool firstTimeOnly);
 struct TempoFit {
     std::vector<TempoMark> marks;
     std::vector<Fraction> places; // every chord ...

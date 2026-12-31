@@ -1,5 +1,5 @@
 #include "midi.h"
-#include "xml.h"
+#include "words.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -11,12 +11,18 @@ constexpr int drums = 9;        // the channel for percussion, counted from 0
 constexpr int pedalDown = 64;   // from here on the dampers are off
 constexpr double shortest = .02; // a pedal change shorter than this is noise
 
+[[noreturn]] void damaged() { throw Problem(say("MIDIファイルが壊れています。", "The MIDI file is damaged.")); }
+
 class Bytes {
   public:
     explicit Bytes(std::span<const std::uint8_t> data) : data(data) {}
     bool done() const { return at >= data.size(); }
     std::size_t left() const { return data.size() - at; }
-    std::uint8_t peek() const { return done() ? broken() : data[at]; }
+    std::uint8_t peek() const {
+        if (done())
+            damaged();
+        return data[at];
+    }
     std::uint8_t byte() {
         const auto value = peek();
         ++at;
@@ -36,7 +42,7 @@ class Bytes {
             if (!(next & 0x80))
                 return value;
         }
-        broken();
+        damaged();
     }
     // Files that were cut off keep what is there.
     Bytes part(std::size_t size) {
@@ -47,7 +53,6 @@ class Bytes {
     }
 
   private:
-    [[noreturn]] static std::uint8_t broken() { throw Problem("MIDIファイルが壊れています。"); }
     std::span<const std::uint8_t> data;
     std::size_t at = 0;
 };
@@ -93,7 +98,7 @@ void readTrack(Bytes track, std::vector<Event> &events, std::map<std::int64_t, s
         tick += track.variable();
         const int status = track.peek() & 0x80 ? track.byte() : running;
         if (!status)
-            throw Problem("MIDIファイルが壊れています。");
+            damaged();
         if (status < 0xf0)
             running = status;
         if (status == 0xff) {
@@ -102,7 +107,7 @@ void readTrack(Bytes track, std::vector<Event> &events, std::map<std::int64_t, s
             if (type == 0x51) {
                 const auto micros = body.number(3);
                 if (!micros)
-                    throw Problem("MIDIのテンポが0になっています。");
+                    throw Problem(say("MIDIのテンポが0になっています。", "A tempo in the MIDI file is 0."));
                 tempos[tick] = micros;
             }
             if (type == 0x2f)
@@ -113,7 +118,7 @@ void readTrack(Bytes track, std::vector<Event> &events, std::map<std::int64_t, s
             const int kind = status & 0xf0, first = track.byte();
             const int second = kind == 0xc0 || kind == 0xd0 ? 0 : track.byte();
             if (first > 127 || second > 127)
-                throw Problem("MIDIファイルが壊れています。");
+                damaged();
             if (kind == 0x80 || kind == 0x90 || kind == 0xb0)
                 events.push_back({tick, status & 15, kind, first, second});
         }
@@ -124,15 +129,16 @@ void readTrack(Bytes track, std::vector<Event> &events, std::map<std::int64_t, s
 Performance readMidi(std::span<const std::uint8_t> file) {
     Bytes in(file);
     if (file.size() < 14 || in.number(4) != 0x4d546864) // MThd
-        throw Problem("MIDIファイルではありません。");
+        throw Problem(say("MIDIファイルではありません。", "This is not a MIDI file."));
     auto head = in.part(in.number(4));
     const auto format = head.number(2);
     head.number(2);
     const int division = static_cast<int>(head.number(2));
     if (!division || ((division & 0x8000) && !(division & 0xff)))
-        throw Problem("MIDIの時間の単位が0になっています。");
+        throw Problem(say("MIDIの時間の単位が0になっています。", "The time unit of the MIDI file is 0."));
     if (format > 1)
-        throw Problem("この形式のMIDIファイル(フォーマット2)には対応していません。");
+        throw Problem(say("この形式のMIDIファイル(フォーマット2)には対応していません。",
+                          "MIDI files of format 2 are not supported."));
     std::vector<Event> events;
     std::map<std::int64_t, std::uint32_t> tempos;
     while (in.left() >= 8) { // a few stray bytes at the end do no harm
@@ -184,7 +190,7 @@ Performance readMidi(std::span<const std::uint8_t> file) {
         if (down[c])
             out.pedal.push_back({since[c], now});
     if (out.sounds.empty())
-        throw Problem("MIDIファイルに音符がありません。");
+        throw Problem(say("MIDIファイルに音符がありません。", "The MIDI file has no notes."));
     // Tracks on several channels often repeat the same pedal.
     std::ranges::sort(out.pedal, {}, &Press::start);
     std::vector<Press> merged;

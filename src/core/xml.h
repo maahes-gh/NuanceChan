@@ -2,17 +2,12 @@
 // The score is changed by inserting and replacing text at these places. Everything
 // else stays as it is, byte for byte.
 #pragma once
-#include <stdexcept>
+#include "words.h"
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace nuance {
-// A message for the person using the program.
-struct Problem : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
 struct Element {
     std::string_view name;
     std::size_t begin = 0, end = 0;           // from "<" to after the closing ">"

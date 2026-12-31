@@ -80,19 +80,22 @@ class Reader {
 void Reader::read() {
     const int file = d.root();
     if (d[file].name != "museScore")
-        throw Problem("MuseScore StudioまたはMuseChanの楽譜を選んでください。");
+        throw Problem(say("MuseScore StudioまたはMuseChanの楽譜を選んでください。",
+                          "Choose a score of MuseScore Studio or MuseChan."));
     const auto version = d.attribute(file, "version");
     // Tempo marks learned to be silent in MuseScore 4.5.
     const auto number = [&](std::size_t at) { return at < version.size() ? version[at] - '0' : 0; };
     if (version.size() < 3 || number(0) < 4 || (number(0) == 4 && version[1] == '.' && number(2) < 5))
-        throw Problem("この楽譜は古い形式です。MuseScore Studio 4.5以降か対応するMuseChanで開き、"
-                      "保存し直してから選んでください。");
+        throw Problem(say("この楽譜は古い形式です。MuseScore Studio 4.5以降か対応するMuseChanで開き、"
+                          "保存し直してから選んでください。",
+                          "This score has an older format. Open it in MuseScore Studio 4.5 or later, or in a "
+                          "MuseChan of that format, save it again and then choose it."));
     const int root = d.child(file, "Score");
     if (root < 0)
-        throw Problem("楽譜の中身が見つかりません。");
+        throw Problem(say("楽譜の中身が見つかりません。", "The contents of the score were not found."));
     readParts(root);
     if (s.parts.empty())
-        throw Problem("楽譜にパートがありません。");
+        throw Problem(say("楽譜にパートがありません。", "The score has no parts."));
     int staff = 0;
     for (int c : d.children(root)) {
         if (d[c].name != "Staff")
@@ -102,7 +105,7 @@ void Reader::read() {
         readStaff(c, staff++);
     }
     if (s.measures.empty())
-        throw Problem("楽譜に小節がありません。");
+        throw Problem(say("楽譜に小節がありません。", "The score has no measures."));
     finish();
 }
 

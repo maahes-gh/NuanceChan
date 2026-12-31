@@ -23,6 +23,7 @@ class Updates : public QObject {
 
     explicit Updates(QNetworkAccessManager *manager = nullptr) : network(manager) {}
     void start();
+    void resume(const Updates &before); // what another one has found out, without asking again
     void check();
     State state() const { return status; }
     const Release &latest() const { return release; }

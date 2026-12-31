@@ -29,6 +29,7 @@ std::shared_ptr<const PerformanceFile> openPerformance(const QString &path);
 void saveScore(const ScoreFile &file, const std::string &mscx, const QString &path);
 
 // "Song.mscz" becomes "Song (演奏).mscz", or "Song (演奏 2).mscz" if that exists.
+// In English it is "Song (performance).mscz".
 QString freeName(const QString &scorePath);
 
 bool isScore(const QString &path);

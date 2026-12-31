@@ -144,10 +144,11 @@ void Writer::silence() {
 void Writer::velocities() {
     const auto &d = s.document;
     for (size_t i = 0; i < s.notes.size(); ++i) {
-        const int value = r.velocities[i];
+        const int value = r.velocities[i], note = s.notes[i].element;
+        if (r.spare[i])
+            zero(note, "play");
         if (!value)
             continue;
-        const int note = s.notes[i].element;
         const auto text = "<velocity>" + std::to_string(value) + "</velocity>";
         if (const int old = d.child(note, "velocity"); old >= 0) {
             edits.replace(d[old].begin, d[old].end, text);
@@ -233,7 +234,8 @@ Result analyse(const Score &score, const Performance &performance, const Options
 Result interpret(const Score &score, const Performance &performance, const Options &options, Alignment alignment) {
     Result r;
     r.alignment = std::move(alignment);
-    r.velocities = fitVelocities(score, performance, r.alignment, options.firstTimeOnly);
+    r.spare = findSpare(score, r.alignment);
+    r.velocities = fitVelocities(score, performance, r.alignment, r.spare, options.firstTimeOnly);
     auto fit = fitTempo(score, performance, r.alignment, options.tolerance, options.firstTimeOnly);
     r.tempos = std::move(fit.marks);
     r.typicalError = median(fit.errors);
