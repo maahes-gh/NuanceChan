@@ -10,6 +10,7 @@
 /assets/*
 !/assets/banner.png
 !/assets/*.webp
+!/assets/*.gif
 !/src/
 /src/*
 !/src/*.h

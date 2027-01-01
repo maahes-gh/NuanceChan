@@ -35,8 +35,8 @@ Save older scores again with MuseScore Studio 4.5 or later, or with MuseChan, be
 4. Press "Open the saved score" or "Open in MuseChan" and play it.
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="assets/window.en.webp">
-  <img src="assets/unfold.en.webp" alt="After a score and a MIDI file are added, the tempo and velocity lines rise from the left, measure by measure, and the result of the matching appears below">
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/write.en.webp">
+  <img src="assets/write.en.gif" alt="A score and a MIDI file are dropped on the window, and the tempo and velocity lines rise from the left, measure by measure. After a click on &quot;Save a copy&quot;, the name of the saved score appears at the bottom left">
 </picture>
 
 If `Song.msczchan` and `Song.mid` are in the same folder, choosing one loads both. When several scores have the name of the MIDI file, `.msczchan` comes first, then `.mscz`, then `.mscx`. Press "Clear files" to empty both boxes before the next piece.
@@ -47,7 +47,10 @@ The copy is saved in the folder of the original and in the same format. `Song.ms
 
 NuanceChan can make the MIDI file from a recording or a video of a piano performance. It takes files on your PC and links of videos.
 
-![A transcription in progress. The Performance box shows the title and the progress, with a Stop button at its top right](assets/video.en.webp)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/video.en.webp">
+  <img src="assets/listen.en.gif" alt="A recording is dropped on the Performance box. The transcription starts and shows its progress. At the end the MIDI is matched with the score, and the chart appears">
+</picture>
 
 1. Drop the file on the window, or click the "Performance" box to choose it. For a link, press "Video link…" and paste the link of a video or a post.
 2. Press "Transcribe". You can choose the score while you wait.
@@ -61,7 +64,7 @@ NuanceChan can make the MIDI file from a recording or a video of a piano perform
 
 You can also drop a link on the window or paste it there with Ctrl+V.
 
-The first time, the app sets up its transcription tools. This downloads about 0.8 GB and takes about 1.6 GB on your disk. Transcription runs on the CPU of your PC and takes about as long as the music.
+The first time, the app sets up its transcription tools. This downloads about 0.8 GB and takes about 1.6 GB on your disk. Transcription runs on the CPU of your PC and takes about as long as the music. The picture above shortens the wait.
 
 The MIDI file is saved next to the score and under the same name. Matched with `Song.mscz`, it becomes `Song.mid`, so choosing the score is enough to load both later. A MIDI file that already has this name is not overwritten. The new one gets a number, as in `Song (2).mid`.
 
@@ -91,7 +94,10 @@ If the playback speeds up and slows down abruptly in runs of short notes, switch
 | Standard | To even out small slips in timing |
 | Smooth | To even out single notes and keep only the changes that span several beats |
 
-![The app with "Smooth" selected and the pointer on measure 20. The tempo is 106 BPM and all 14 notes are matched](assets/window.en.webp)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/window.en.webp">
+  <img src="assets/tempo.en.gif" alt="Switching the tempo changes from &quot;Fine&quot; to &quot;Standard&quot; and &quot;Smooth&quot; makes the vertical bars shorter and the tempo marks fewer. Pointing at a measure shows its values">
+</picture>
 
 - The **tempo** line is the average of each measure. The ends of the vertical bars are the slowest and the fastest tempo in it, in BPM (quarter notes per minute).
 - The **velocity** line is the average, and the band reaches from the softest to the loudest note.

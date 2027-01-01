@@ -60,6 +60,7 @@ void Chart::setBars(std::vector<Column> next, int tempoMarks) {
                 bars[i].*field = std::lerp(before[i].*field, bars[i].*field, velocityProgress);
         }
         before = std::move(bars);
+        divided = false; // the string is gone
     } else { // a new song: from a flat line, the way the score was typed in
         divided = bars.empty();
         before = next;

@@ -6,6 +6,7 @@
 #include "theme.h"
 #include "widgets.h"
 #include "window.h"
+#include <QAnimationDriver>
 #include <QApplication>
 #include <QClipboard>
 #include <QDialog>
@@ -19,6 +20,7 @@
 #include <QMimeData>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QPainter>
 #include <QPointer>
 #include <QProcess>
 #include <QRadioButton>
@@ -27,6 +29,7 @@
 #include <QSystemTrayIcon>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 #include <private/qzipreader_p.h>
@@ -99,23 +102,6 @@ void picture(QWidget &window, const QString &name) {
     }
     if (!pictures.isEmpty())
         window.grab().save(pictures + "/" + name + ".png");
-}
-
-// Capture the real animation at even time intervals for the README.
-void unfoldFrames(Window &window) {
-    if (pictures.isEmpty() || !animated())
-        return;
-    for (auto motion : window.findChildren<QVariantAnimation *>()) {
-        if (motion->duration() != 1400)
-            continue;
-        motion->start();
-        motion->pause();
-        for (int frame = 0; frame <= 28; ++frame) {
-            motion->setCurrentTime(frame * 50);
-            picture(window, QString("frame-%1").arg(frame, 2, 10, QChar('0')));
-        }
-        motion->stop();
-    }
 }
 
 // For what happens beside the work on the files.
@@ -252,7 +238,6 @@ void wholeWay() {
     pause(420);
     picture(window, "2-rising");
     settle(window);
-    unfoldFrames(window);
     picture(window, "3-result");
     CHECK(goal->isEnabled());
     CHECK(words(window).contains(say("照合しました", "of the notes matched")));
@@ -585,6 +570,21 @@ void motion() {
     CHECK(bar.fraction() == .6 && !bar.poor());
     bar.strikes = 10;
     CHECK(bar.fraction() == .3 && bar.poor());
+
+    // Only a new song comes out of the string. New settings move the curves from where they are.
+    Chart chart;
+    chart.resize(600, 400);
+    chart.clear("string");
+    chart.grab();
+    bar.bpm = bar.slow = bar.fast = 90;
+    bar.velocity = bar.soft = bar.loud = 60;
+    std::vector<Column> bars(4, bar);
+    bars[1].bpm = bars[1].fast = 120;
+    chart.setBars(bars, 1);
+    pause(animated() ? 1600 : 20);
+    const auto before = chart.grab().toImage();
+    chart.setBars(bars, 1);
+    CHECK(chart.grab().toImage() == before);
 }
 
 QDialog *about(Window &window, int wait = 20) {
@@ -918,8 +918,14 @@ int pretend(const QStringList &words) {
     if (id.startsWith("crash"))
         return 3;
     say("UserWarning: something harmless");
-    say(R"({"step": "hear", "part": 0.5})");
-    QThread::msleep(300);
+    for (int i = 0; id.startsWith("film") && i < 20; ++i) { // slow enough to be watched
+        say("{\"step\": \"hear\", \"part\": " + QByteArray::number(i / 20.) + "}");
+        QThread::msleep(130);
+    }
+    if (!id.startsWith("film")) {
+        say(R"({"step": "hear", "part": 0.5})");
+        QThread::msleep(300);
+    }
     say(R"({"step": "understand", "part": 0.5})");
     if (!QFile::copy(qEnvironmentVariable("TEST_MIDI"), words[from + 3]))
         return 1;
@@ -1500,6 +1506,184 @@ void real() {
               << (end.tidy ? "  tidy" : "") << "\n" << listener.versions().toUtf8().constData() << std::endl;
     CHECK(end.problem.isEmpty());
 }
+
+// The window at work, one picture for every 50 ms, with a pointer that acts like a hand.
+// The animations follow the pictures and not the clock, so that none of them stutters.
+class Film : public QAnimationDriver {
+  public:
+    Film(Window &window, const QString &name) : window(window), name(name), at(window.width() + 30, window.height() * .8) {
+        keeper.setDuration(1000);
+        keeper.setLoopCount(-1); // the time must not stop between two animations
+        install();
+        keeper.start();
+        real.start();
+    }
+    ~Film() override {
+        keeper.stop();
+        uninstall();
+        saving.waitForDone();
+    }
+    qint64 elapsed() const override { return frames * 50; }
+
+    void wait(int ms) {
+        for (; ms > 0; ms -= 50)
+            shoot();
+    }
+    void go(QPointF to, int ms) {
+        const auto from = at;
+        for (int i = 1, steps = ms / 50; i <= steps; ++i) {
+            at = from + (to - from) * eased(Ease::Glide, double(i) / steps);
+            if (carried.isEmpty())
+                mouse(QEvent::MouseMove, Qt::NoButton, Qt::NoButton);
+            shoot();
+        }
+    }
+    void go(QWidget *to, int ms) { go(QPointF(to->mapTo(&window, to->rect().center())) + QPointF(8, 4), ms); }
+    void click(QWidget *on, int ms) {
+        go(on, ms);
+        wait(150);
+        mouse(QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton);
+        wait(100);
+        mouse(QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton);
+    }
+    void leave() { go(QPointF(window.width() + 30, window.height() * .8), 900); } // to where it came from
+    void bring(const QStringList &files, QWidget *to) {
+        QMimeData data;
+        QList<QUrl> places;
+        for (const auto &file : files)
+            places << QUrl::fromLocalFile(file);
+        data.setUrls(places);
+        carried = files;
+        QDragEnterEvent enter(at.toPoint(), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&window, &enter);
+        go(to, 1100);
+        wait(300);
+        QDropEvent drop(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&window, &drop);
+        carried.clear();
+    }
+
+  private:
+    void mouse(QEvent::Type type, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, at, at, window.mapToGlobal(at), button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(window.windowHandle(), &event);
+    }
+    void shoot() {
+        ++frames;
+        advance();
+        pause(int(qMax<qint64>(1, elapsed() - real.elapsed()))); // the threads and the tools need real time
+        auto image = window.grab().toImage();
+        QPainter p(&image);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.translate(at);
+        p.setFont(window.font());
+        for (int i = 0; i < carried.size(); ++i) {
+            const auto file = QFileInfo(carried[i]).fileName();
+            const QRectF chip(14, 20 + 32 * i, p.fontMetrics().horizontalAdvance(file) + 24, 28);
+            p.setPen(theme().line);
+            p.setBrush(theme().chosen);
+            p.drawRoundedRect(chip, 6, 6);
+            p.setPen(theme().ink);
+            p.drawText(chip, Qt::AlignCenter, file);
+        }
+        p.setPen(QPen(Qt::black, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::white);
+        p.drawPolygon(QPolygonF{{0, 0}, {0, 17}, {3.9, 13.4}, {6.5, 19.3}, {9.2, 18.1}, {6.7, 12.4}, {12, 12}});
+        saving.start([image, file = QString("%1/%2-%3.png").arg(pictures, name).arg(frames, 3, 10, QChar('0'))] {
+            image.save(file);
+        });
+    }
+
+    Window &window;
+    const QString name;
+    QPointF at; // the pointer
+    QStringList carried;
+    QVariantAnimation keeper;
+    QElapsedTimer real;
+    QThreadPool saving;
+    int frames = 0;
+};
+
+// The pictures of the films in the README: window-test film <folder>. The music is made up.
+void film() {
+    Tools tools;
+    Files files;
+    const auto text = buildScore(samplePiece(), "4.70", "Evening Walk");
+    const auto score = files.at("Evening Walk.mscz"), midi = files.at("Evening Walk.mid");
+    files.score("Evening Walk.mscz", text);
+    const Player player{.seed = 7, .beat = .62, .rubato = .16, .missing = .02, .wrong = .01, .pedal = true};
+    files.midi("Evening Walk.mid", text, player);
+    const auto open = [](Window &window, QSize size) {
+        window.setAttribute(Qt::WA_ShowWithoutActivating);
+        window.setWindowFlag(Qt::FramelessWindowHint); // can be higher than the screen
+        window.resize(size);
+        window.move(-4000, -4000); // away from the real pointer
+        window.show();
+        settle(window);
+        pause(2500); // the string comes to rest
+    };
+    {
+        Window window;
+        open(window, {840, 680});
+        Film film(window, "write");
+        film.wait(500);
+        film.bring({score, midi}, part<QWidget>(window, "performance"));
+        film.wait(2900);
+        film.click(part<QWidget>(window, "goal"), 800);
+        film.wait(600);
+        film.leave();
+        film.wait(2000);
+        CHECK(QFile::remove(files.at(say("Evening Walk (演奏).mscz", "Evening Walk (performance).mscz"))));
+    }
+    QSettings().setValue("dark", false);
+    {
+        Window window;
+        open(window, {840, 820});
+        files.midi("Evening Walk.mid", text, {.seed = 7, .beat = .62, .rubato = .16, .spread = .03, .pedal = true});
+        window.take({score, midi});
+        settle(window);
+        part<QRadioButton>(window, "pace0")->click();
+        settle(window);
+        Film film(window, "tempo");
+        film.wait(900);
+        for (const char *pace : {"pace1", "pace2"}) {
+            film.click(part<QWidget>(window, pace), 800);
+            film.wait(1500);
+        }
+        const auto chart = part<QWidget>(window, "chart");
+        const auto measure = [&](double number) {
+            return QPointF(chart->mapTo(&window, QPoint(44, 0))) +
+                   QPointF((chart->width() - 56) * (number - .5) / 32, chart->height() * .36);
+        };
+        film.go(measure(12), 800);
+        film.go(measure(20), 1400);
+        film.wait(1800);
+        CHECK(chart->accessibleDescription().startsWith(say("20小節", "Measure 20")));
+        film.leave();
+        film.wait(500);
+    }
+    QSettings().setValue("dark", true);
+    {
+        files.midi("heard.mid", text, player);
+        qputenv("TEST_MIDI", files.at("heard.mid").toUtf8());
+        CHECK(QFile::remove(midi));
+        const auto sound = files.at("Evening Walk.mp3");
+        store(sound, "film");
+        Window window;
+        open(window, {720, 620});
+        window.take({score});
+        settle(window);
+        Film film(window, "listen");
+        film.wait(500);
+        film.bring({sound}, part<QWidget>(window, "performance"));
+        film.leave();
+        const auto goal = part<QWidget>(window, "goal");
+        for (int i = 0; i < 200 && !goal->isEnabled(); ++i)
+            film.wait(50);
+        film.wait(3600);
+        CHECK(goal->isEnabled());
+    }
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1543,6 +1727,8 @@ int main(int argc, char **argv) {
         }
     if (wanted == "real")
         real();
+    if (wanted == "film")
+        film();
     QSettings().clear();
     std::cout << (failures ? "failed\n" : "ok\n");
     return failures ? 1 : 0;
