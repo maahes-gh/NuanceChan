@@ -18,7 +18,8 @@ struct Column { // one measure
 class Chart : public QWidget {
   public:
     explicit Chart(QWidget *parent = nullptr);
-    void setBars(std::vector<Column> bars, int tempoMarks); // the curves move to their new shape
+    // The curves move to their new shape.
+    void setBars(std::vector<Column> bars, int tempoMarks, const QString &wider = {});
     enum class Mood { Still, Busy, Problem };
     void clear(const QString &text, Mood mood = Mood::Still); // back to the string, with a word below it
     void setBusy(bool on); // the old curves fade, or the string swings, while new ones are made
@@ -57,7 +58,7 @@ class Chart : public QWidget {
 
     std::vector<Column> bars, before; // before: the shape that the curves come from
     Scale tempo, velocity;
-    QString message;
+    QString message, widened; // how far the dynamics were widened
     int marks = 0;
     bool problem = false;
     int pointed = -1;

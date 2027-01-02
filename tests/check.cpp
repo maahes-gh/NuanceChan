@@ -553,6 +553,108 @@ void velocities() {
     CHECK(off / count < 8);
 }
 
+// A performance of these velocities, one key after the other, and all of them in the score
+struct Keys {
+    Performance performance;
+    Alignment alignment;
+    void add(int velocity, bool written = true) {
+        const int i = static_cast<int>(performance.sounds.size());
+        if (written)
+            alignment.strikes.push_back({.sound = i});
+        performance.sounds.push_back({i * .25, i * .25 + .2, 60 + i * 5 % 7, velocity});
+    }
+    std::vector<double> after(int steps) const { return widen(performance, alignment, steps).velocities; }
+};
+double averageOf(const std::vector<double> &all, size_t from, size_t to, size_t every = 1) {
+    double sum = 0, count = 0;
+    for (size_t i = from; i < to; i += every, ++count)
+        sum += all[i];
+    return sum / count;
+}
+double rangeOf(const std::vector<double> &all, size_t from, size_t to) {
+    const auto [low, high] = std::minmax_element(all.begin() + static_cast<std::ptrdiff_t>(from),
+                                                 all.begin() + static_cast<std::ptrdiff_t>(to));
+    return *high - *low;
+}
+
+void widening() {
+    // A soft and a loud passage. Every key lands up to 3 off, and the loud one has accents.
+    Keys song;
+    const int slips[] = {0, 3, -2, 1, -3, 2, -1};
+    for (int i = 0; i < 160; ++i)
+        song.add((i < 80 ? 50 : 76) + (i >= 120 && i % 8 == 0 ? 20 : 0) + slips[i % 7]);
+    const auto before = song.after(0);
+    for (size_t i = 0; i < before.size(); ++i)
+        CHECK(before[i] == song.performance.sounds[i].velocity);
+    double contrast = averageOf(before, 90, 115) - averageOf(before, 10, 70);
+    double accent = averageOf(before, 120, 160, 8) - averageOf(before, 121, 160, 8);
+    for (int steps = 1; steps <= 3; ++steps) {
+        const auto after = song.after(steps);
+        const double wider = averageOf(after, 90, 115) - averageOf(after, 10, 70),
+                     sharper = averageOf(after, 120, 160, 8) - averageOf(after, 121, 160, 8);
+        CHECK(wider > contrast + 2); // each step says more than the one before
+        CHECK(sharper > accent + 1);
+        contrast = wider;
+        accent = sharper;
+        CHECK(rangeOf(after, 10, 70) < 6 + 2); // but hardly more about the slips inside a passage
+        CHECK(rangeOf(after, 95, 115) < 6 + 2);
+        CHECK(std::ranges::min(after) >= 16 && std::ranges::max(after) <= 126);
+    }
+    CHECK(contrast > 1.4 * (averageOf(before, 90, 115) - averageOf(before, 10, 70)));
+
+    // There is nothing to widen in a performance without dynamics.
+    Keys even, still;
+    for (int i = 0; i < 60; ++i) {
+        even.add(80 + slips[i % 7]);
+        still.add(80);
+    }
+    CHECK(rangeOf(even.after(3), 0, 60) < 7);
+    CHECK(std::abs(averageOf(still.after(3), 0, 60) - 80) < 1e-6 && rangeOf(still.after(3), 0, 60) < 1e-6);
+    Keys one;
+    CHECK(one.after(3).empty());
+    one.add(64);
+    CHECK(one.after(3) == one.after(0));
+
+    // Who already uses the whole scale keeps it, and nobody is pushed over its ends.
+    Keys full;
+    for (int i = 0; i < 90; ++i)
+        full.add(i / 10 % 3 == 0 ? 10 : i / 10 % 3 == 1 ? 64 : 127);
+    CHECK(full.after(3) == full.after(0));
+
+    // A single ghost note and a single bang do not decide for the others.
+    Keys odd = song;
+    for (const int velocity : {3, 127})
+        for (auto *keys : {&song, &odd})
+            keys->add(keys == &odd ? velocity : 76);
+    const auto usual = song.after(2), strange = odd.after(2);
+    for (size_t i = 0; i < 120; ++i)
+        CHECK(std::abs(usual[i] - strange[i]) < 2);
+    CHECK(strange[160] == 3 && strange[161] == 127);
+
+    // Wrong notes have no say and stay as they are.
+    Keys wrong;
+    for (int i = 0; i < 160; ++i) {
+        wrong.add(song.performance.sounds[static_cast<size_t>(i)].velocity);
+        wrong.add(120, false);
+    }
+    const auto right = wrong.after(2);
+    CHECK(right[1] == 120 && right[0] < 50);
+
+    // The way into the score
+    Case c(false);
+    const auto plain = analyse(c.score, c.performance, c.options);
+    c.options.widen = 2;
+    const auto wide = analyse(c.score, c.performance, c.options);
+    const auto spread = [](const std::vector<int> &all) { return std::ranges::max(all) - std::ranges::min(all); };
+    CHECK(spread(wide.velocities) > spread(plain.velocities) + 10);
+    CHECK(wide.touch.played.soft == plain.touch.played.soft && wide.touch.played.loud == plain.touch.played.loud);
+    CHECK(wide.touch.written.soft < wide.touch.played.soft && wide.touch.written.loud > wide.touch.played.loud);
+    CHECK(wide.measures[0].velocity != plain.measures[0].velocity); // the chart shows what is written
+    CHECK(wide.tempos.size() == plain.tempos.size());
+    c.options.velocity = false; // the marks of the score sound, and nothing is widened
+    CHECK(analyse(c.score, c.performance, c.options).velocities == plain.velocities);
+}
+
 void pedal() {
     Case c(true);
     const auto r = analyse(c.score, c.performance, c.options);
@@ -714,7 +816,7 @@ int main(int argc, char **argv) {
         {"slips", slips}, {"nothing-in-common", nothingInCommon}, {"tempo", tempo}, {"uneven-notes", unevenNotes},
         {"tempo-changes", tempoChanges},
         {"dense-tempo", denseTempo}, {"repeated-ending", repeatedEnding}, {"broad-ending", broadEnding},
-        {"velocities", velocities},       {"pedal", pedal},
+        {"velocities", velocities}, {"widening", widening}, {"pedal", pedal},
         {"writing", writing}, {"shared-keys", sharedKeys}, {"pedals-in-a-row", pedalsInARow},            {"choices", choices},
         {"pauses", pauses}};
     for (const auto &[name, run] : all) {

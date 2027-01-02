@@ -30,7 +30,7 @@ You need a score and a MIDI file of the same piece.
 Save older scores again with MuseScore Studio 4.5 or later, or with MuseChan, before you use them here.
 
 1. Drop the score and the MIDI file on the window, or click the two boxes at the top to choose them. Matching starts as soon as both are there.
-2. Tick what you want to transfer next to "Apply". For the tempo, try "Standard" first.
+2. Tick what you want to transfer next to "Apply". Start with "Wider dynamics" off and "Tempo changes" on "Standard".
 3. Check the graphs and the result at the bottom, then press "Save a copy".
 4. Press "Open the saved score" or "Open in MuseChan" and play it.
 
@@ -84,15 +84,35 @@ If a post holds several videos, the first one that can be downloaded is transcri
 
 When a site changes and a download fails, NuanceChan updates yt-dlp and tries once more. You can also update it yourself with "Update yt-dlp" under ⓘ at the top right. "Remove tools…" in the same window deletes the transcription tools when you no longer need them.
 
+## If you want more contrast
+
+If the playback sounds flat, turn up "Wider dynamics". Soft passages become softer and loud ones louder.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/width.en.webp">
+  <img src="assets/width.en.gif" alt="Switching &quot;Wider dynamics&quot; to &quot;Slight&quot;, &quot;Medium&quot; and &quot;Strong&quot; raises the peaks of the velocity line and deepens its valleys. The title of the graph shows the range before and after">
+</picture>
+
+| Wider dynamics | The piece in the picture |
+|---|---|
+| Off | Velocity 36–96 |
+| Slight | 28–104 |
+| Medium | 25–108 |
+| Strong | 22–113 |
+
+How far it goes depends on the softest and the loudest notes you played in the piece. The outermost 1% on each side is left out, so that a single stray note does not decide. Velocity ends at 127, so the wider your own range already is, the less is added.
+
+Even when you mean to play evenly, the velocity varies a little from note to note. A difference of up to 8 from the notes nearby in time and pitch counts as such a slip, and the app keeps it from standing out. 8 is half a step between two dynamic marks in MuseScore, such as mp and mf.
+
 ## If the tempo sounds uneven
 
 If the playback speeds up and slows down abruptly in runs of short notes, switch to "Smooth". The vertical bars in the graph show how much the tempo changes within a measure, so you can compare the settings.
 
 | Tempo changes | When to use it |
 |---|---|
-| Fine | To keep the changes between short notes, or to thin out the tempo marks yourself later |
-| Standard | To even out small slips in timing |
 | Smooth | To even out single notes and keep only the changes that span several beats |
+| Standard | To even out small slips in timing |
+| Fine | To keep the changes between short notes, or to thin out the tempo marks yourself later |
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/window.en.webp">
@@ -123,7 +143,7 @@ Only what you ticked next to "Apply" is changed. The original marks are silenced
 
 | Item | Silenced | Written |
 |---|---|---|
-| Velocity | Dynamics and hairpins | The velocity of each note. For notes without a match, it is estimated from the performance around them |
+| Velocity | Dynamics and hairpins | The velocity of each note, widened if you turned on "Wider dynamics". For notes without a match, it is estimated from the performance around them |
 | Tempo | Tempo marks, rit. and fermatas. Pauses such as breaths are set to 0 seconds | Tempo marks that do not print |
 | Pedal | The pedal marks of the score | Pedal marks that do not print |
 

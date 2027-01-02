@@ -1,7 +1,9 @@
 // Velocities and pedal.
 #include "nuance.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <numbers>
 
 namespace nuance {
 using std::size_t;
@@ -26,7 +28,82 @@ std::vector<char> findSpare(const Score &score, const Alignment &a) {
     return out;
 }
 
-std::vector<int> fitVelocities(const Score &score, const Performance &performance, const Alignment &a,
+// Makes soft notes softer and loud ones louder. A factor alone would make as much of a finger
+// that lands a little harder as of a real accent, and it would push the ends out of the scale.
+Touch widen(const Performance &performance, const Alignment &a, int steps) {
+    Touch out;
+    const auto &sounds = performance.sounds; // in the order of time
+    for (const auto &sound : sounds)
+        out.velocities.push_back(sound.velocity);
+    std::vector<size_t> hits; // wrong notes have no say
+    std::vector<double> order;
+    for (const auto &strike : a.strikes)
+        if (strike.sound >= 0) {
+            hits.push_back(static_cast<size_t>(strike.sound));
+            order.push_back(out.velocities[hits.back()]);
+        }
+    if (hits.empty())
+        return out;
+    std::ranges::sort(hits);
+    std::ranges::sort(order);
+    // One slip in a hundred does not tell how soft or loud the piece is.
+    const auto share = [&](double part) {
+        return order[static_cast<size_t>(std::lround(static_cast<double>(order.size() - 1) * part))];
+    };
+    out.played = out.written = {share(.01), share(.99)};
+    if (steps <= 0)
+        return out;
+
+    // What a note means to be: the level of the notes around it in time and pitch, and
+    // what it has beyond the slip. Notes that differ by less get nearly the same change.
+    constexpr double mark = 16, slip = mark / 2; // from one dynamic mark of MuseScore to the next
+    constexpr double nearby = 2, further = 12;   // seconds, semitones
+    std::vector<double> meant;
+    size_t first = 0;
+    for (const auto i : hits) {
+        const auto &sound = sounds[i];
+        while (sounds[hits[first]].start < sound.start - 3 * nearby)
+            ++first;
+        double weight = 0, total = 0;
+        for (auto k = first; k < hits.size(); ++k) {
+            const auto &other = sounds[hits[k]];
+            const double way = std::abs(other.start - sound.start);
+            if (other.start > sound.start && way > 3 * nearby)
+                break;
+            // A passage that starts at once in another dynamic counts less.
+            const double w = std::exp(-way / nearby - std::abs(other.pitch - sound.pitch) / further -
+                                      std::max(0., std::abs(other.velocity - sound.velocity) - slip) / mark);
+            weight += w;
+            total += w * other.velocity;
+        }
+        const double level = total / weight, apart = sound.velocity - level;
+        meant.push_back(level + std::copysign(std::max(0., std::abs(apart) - slip), apart));
+    }
+    order = meant;
+    std::ranges::sort(order);
+    const double middle = share(.5); // stays, so the piece is as loud as before
+    const double below = middle - share(.01), above = share(.99) - middle;
+
+    // Both ends move out, the less the closer they are to ppp and fff. The notes between
+    // follow on a curve that is steep in the middle and never flatter than the performance.
+    constexpr double ppp = 16, fff = 126;
+    const double wish = std::array{.5, 1., 2.}[static_cast<size_t>(std::min(steps, 3) - 1)];
+    const auto growth = [&](double reach, double room) {
+        return reach > 0 && room > 0 ? reach * wish * room / (reach * wish + room) : 0;
+    };
+    const double down = growth(below, out.played.soft - ppp), up = growth(above, fff - out.played.loud);
+    out.written = {out.played.soft - down, out.played.loud + up};
+    for (size_t k = 0; k < hits.size(); ++k) {
+        const double away = meant[k] - middle, end = away < 0 ? below : above;
+        const double part = end > 0 ? std::min(1., std::abs(away) / end) : 0;
+        auto &velocity = out.velocities[hits[k]];
+        velocity = std::clamp(velocity + (away < 0 ? -down : up) * std::sin(part * std::numbers::pi / 2),
+                              std::min(velocity, ppp), std::max(velocity, fff));
+    }
+    return out;
+}
+
+std::vector<int> fitVelocities(const Score &score, const Touch &touch, const Alignment &a,
                                const std::vector<char> &spare, bool firstTimeOnly) {
     std::vector<double> sum(score.notes.size());
     std::vector<int> count(score.notes.size());
@@ -37,7 +114,7 @@ std::vector<int> fitVelocities(const Score &score, const Performance &performanc
             const auto i = static_cast<size_t>(n);
             if (spare[i] || (firstTimeOnly && count[i]))
                 continue;
-            sum[i] += performance.sounds[static_cast<size_t>(strike.sound)].velocity;
+            sum[i] += touch.velocities[static_cast<size_t>(strike.sound)];
             ++count[i];
         }
     }

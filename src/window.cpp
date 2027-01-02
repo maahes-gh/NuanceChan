@@ -85,6 +85,16 @@ std::array<int, 3> numbersOf(const Result &r) {
     return {100 * r.matched / qMax(1, r.strikes), qRound(r.typicalError * 1000), qRound(r.largestError * 1000)};
 }
 
+// How far the dynamics were widened, or nothing if they stay
+QString widthOf(const Touch &touch) {
+    const int from[] = {qRound(touch.played.soft), qRound(touch.played.loud)},
+              to[] = {qRound(touch.written.soft), qRound(touch.written.loud)};
+    if (std::ranges::equal(from, to))
+        return {};
+    return QString(say("%1～%2を%3～%4に広げています", "%1–%2 widened to %3–%4"))
+        .arg(from[0]).arg(from[1]).arg(to[0]).arg(to[1]);
+}
+
 QLabel *field(const QString &text, QWidget *buddy) {
     auto label = new QLabel(text);
     label->setObjectName("field");
@@ -158,14 +168,16 @@ Window::Window(QNetworkAccessManager *network, const Window *before)
     velocityBox->setChecked(stored.value("velocity", true).toBool());
     tempoBox->setChecked(stored.value("tempo", true).toBool());
     pedalBox->setChecked(stored.value("pedal", true).toBool());
+    widthChoices->button(qBound(0, stored.value("widen", 0).toInt(), 3))->setChecked(true);
     tempoChoices->button(qBound(0, stored.value("tolerance", 1).toInt(), 2))->setChecked(true);
     repeatBox->setCurrentIndex(qBound(0, stored.value("repeats", 0).toInt(), 1));
     for (auto box : {velocityBox, tempoBox, pedalBox})
         connect(box, &QCheckBox::toggled, this, [this] { analyse(); });
-    connect(tempoChoices, &QButtonGroup::idToggled, this, [this](int, bool on) {
-        if (on)
-            analyse();
-    });
+    for (auto choices : {widthChoices, tempoChoices})
+        connect(choices, &QButtonGroup::idToggled, this, [this](int, bool on) {
+            if (on)
+                analyse();
+        });
     for (auto box : {missingPedalBox, repeatBox, partBox})
         connect(box, &QComboBox::currentIndexChanged, this, [this] { analyse(); });
 
@@ -306,27 +318,42 @@ QWidget *Window::makeSettings() {
     partLabel = field(say("パート", "Part"), partBox);
     row->addWidget(partLabel);
     row->addWidget(partBox);
-    auto lower = new QHBoxLayout;
-    lower->setSpacing(12);
-    tempoRow = new Segments;
-    tempoRow->setObjectName("tempoChoices");
-    tempoChoices = new QButtonGroup(this);
-    const QStringList labels{say("細かい", "Fine"), say("標準", "Standard"), say("なめらか", "Smooth")};
-    for (int i = 0; i < labels.size(); ++i) {
-        auto button = new QRadioButton(labels[i]);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setObjectName(QString("pace%1").arg(i));
-        button->setAccessibleName(say("テンポの変化 ", "Tempo changes ") + labels[i]);
-        tempoChoices->addButton(button, i);
-        tempoRow->add(button);
-    }
-    grid->addWidget(field(say("テンポの変化", "Tempo changes"), tempoChoices->button(0)), 1, 0);
-    grid->addLayout(lower, 1, 1);
-    lower->addWidget(tempoRow);
-    tempoHint = new QLabel;
-    tempoHint->setObjectName("detail");
-    lower->addWidget(tempoHint);
-    lower->addStretch();
+    // A line with choices side by side and a word about the chosen one. Each has the number that
+    // is stored. The further to the right, the more detail or contrast.
+    using Labels = std::initializer_list<std::pair<int, QString>>;
+    const auto line = [&](const QString &title, const QString &name, const Labels &labels, Segments *&segments,
+                          QButtonGroup *&choices, QLabel *&hint) {
+        auto box = new QHBoxLayout;
+        box->setSpacing(12);
+        segments = new Segments;
+        choices = new QButtonGroup(this);
+        for (const auto &[i, label] : labels) {
+            auto button = new QRadioButton(label);
+            button->setCursor(Qt::PointingHandCursor);
+            button->setObjectName(name + QString::number(i));
+            button->setAccessibleName(title + " " + label);
+            choices->addButton(button, i);
+            segments->add(button);
+        }
+        hint = new QLabel;
+        hint->setObjectName("detail");
+        box->addWidget(segments);
+        box->addWidget(hint);
+        box->addStretch();
+        const int at = grid->rowCount();
+        grid->addWidget(field(title, choices->buttons().front()), at, 0);
+        grid->addLayout(box, at, 1);
+        return box;
+    };
+    line(say("強弱の幅", "Wider dynamics"), "width",
+         {{0, say("そのまま", "Off")},
+          {1, say("少し広く", "Slight")},
+          {2, say("広く", "Medium")},
+          {3, say("とても広く", "Strong")}},
+         widthRow, widthChoices, widthHint);
+    auto lower = line(say("テンポの変化", "Tempo changes"), "pace",
+                      {{2, say("なめらか", "Smooth")}, {1, say("標準", "Standard")}, {0, say("細かい", "Fine")}},
+                      tempoRow, tempoChoices, tempoHint);
     repeatLabel = field(say("反復", "Repeats"), repeatBox);
     lower->addWidget(repeatLabel);
     lower->addWidget(repeatBox);
@@ -658,6 +685,7 @@ void Window::fillParts() {
 Options Window::options() const {
     Options o;
     o.velocity = velocityBox->isChecked();
+    o.widen = widthChoices->checkedId();
     o.tempo = tempoBox->isChecked();
     if (performance && !performance->performance.hasPedal)
         o.pedal = missingPedalBox->currentIndex() ? Options::Pedals::Always : Options::Pedals::Never;
@@ -760,7 +788,7 @@ void Window::showResult() {
     const auto &r = *result;
     auto bars = barsOf(*score->score, r);
     showNotes(joinNumbers(bars, 6));
-    chart->setBars(std::move(bars), used.tempo ? static_cast<int>(r.tempos.size()) : 0);
+    chart->setBars(std::move(bars), used.tempo ? static_cast<int>(r.tempos.size()) : 0, widthOf(r.touch));
     auto order = r.alignment.order;
     std::ranges::sort(order);
     const bool repeats = std::ranges::adjacent_find(order) != order.end();
@@ -829,9 +857,13 @@ void Window::updateButtons() {
     const QStringList hints{say("短い音の間の変化も拾います。", "Follows short notes."),
                             say("打鍵の小さなずれを抑えます。", "Evens out small slips."),
                             say("数拍にわたる変化を残します。", "Spans several beats.")};
+    widthRow->setEnabled(velocityBox->isChecked());
+    widthHint->setText(!velocityBox->isChecked()   ? say("楽譜の強弱記号を使います。", "As in the score.")
+                       : widthChoices->checkedId() ? say("小さなばらつきは目立たせません。", "Small slips stay small.")
+                                                   : say("演奏の強弱のままです。", "Just as it was played."));
     tempoRow->setEnabled(tempoBox->isChecked());
     tempoHint->setText(tempoBox->isChecked() ? hints.value(tempoChoices->checkedId())
-                                             : say("楽譜のテンポを使います。", "The score's tempo stays."));
+                                             : say("楽譜のテンポを使います。", "As in the score."));
     chanButton->setVisible(score && isMuseChan(score->path) && chan && !chan->found);
     clearButton->setVisible(scoreCard->hasFile() || performanceCard->hasFile());
     clearButton->setEnabled(!busy() && !listener.hasSource());
@@ -971,6 +1003,7 @@ void Window::storeSettings() const {
     stored.setValue("velocity", velocityBox->isChecked());
     stored.setValue("tempo", tempoBox->isChecked());
     stored.setValue("pedal", pedalBox->isChecked());
+    stored.setValue("widen", widthChoices->checkedId());
     stored.setValue("tolerance", tempoChoices->checkedId());
     stored.setValue("repeats", repeatBox->currentIndex());
 }

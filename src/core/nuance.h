@@ -13,6 +13,7 @@ struct Options {
         Never       // do not touch the pedal
     };
     bool velocity = true;
+    int widen = 0; // more between soft and loud, in steps up to 3
     bool tempo = true;
     Pedals pedal = Pedals::WhenPlayed;
     double tolerance = .02;     // timing scale in seconds for smoothing and placing marks, not an error bound
@@ -36,8 +37,18 @@ struct MeasureReport {
     double velocity = 0, soft = 0, loud = 0; // average and range
 };
 
+struct Range {
+    double soft = 0, loud = 0;
+};
+
+struct Touch {
+    std::vector<double> velocities; // for each sound of the performance
+    Range played, written;          // without the rare extremes
+};
+
 struct Result {
     Alignment alignment;
+    Touch touch;
     std::vector<int> velocities; // for each note of the score, 0 to leave it alone
     std::vector<char> spare;     // whether another voice sounds in its place
     std::vector<TempoMark> tempos;
@@ -51,7 +62,8 @@ struct Result {
 
 // Each step in a file of its own.
 std::vector<char> findSpare(const Score &score, const Alignment &alignment);
-std::vector<int> fitVelocities(const Score &score, const Performance &performance, const Alignment &alignment,
+Touch widen(const Performance &performance, const Alignment &alignment, int steps);
+std::vector<int> fitVelocities(const Score &score, const Touch &touch, const Alignment &alignment,
                                const std::vector<char> &spare, bool firstTimeOnly);
 struct TempoFit {
     std::vector<TempoMark> marks;

@@ -16,7 +16,7 @@ double median(std::vector<double> &values) {
     return values.size() % 2 ? *place : (*std::max_element(values.begin(), place) + *place) / 2;
 }
 
-void report(const Score &score, const Performance &performance, Result &r) {
+void report(const Score &score, Result &r) {
     const auto &a = r.alignment;
     r.measures.assign(score.measures.size(), {});
     for (const auto &strike : a.strikes) {
@@ -24,7 +24,7 @@ void report(const Score &score, const Performance &performance, Result &r) {
         ++m.strikes;
         if (strike.sound < 0)
             continue;
-        const double velocity = performance.sounds[static_cast<size_t>(strike.sound)].velocity;
+        const double velocity = r.touch.velocities[static_cast<size_t>(strike.sound)];
         m.soft = m.matched ? std::min(m.soft, velocity) : velocity;
         m.loud = std::max(m.loud, velocity);
         m.velocity += velocity;
@@ -235,7 +235,8 @@ Result interpret(const Score &score, const Performance &performance, const Optio
     Result r;
     r.alignment = std::move(alignment);
     r.spare = findSpare(score, r.alignment);
-    r.velocities = fitVelocities(score, performance, r.alignment, r.spare, options.firstTimeOnly);
+    r.touch = widen(performance, r.alignment, options.velocity ? options.widen : 0);
+    r.velocities = fitVelocities(score, r.touch, r.alignment, r.spare, options.firstTimeOnly);
     auto fit = fitTempo(score, performance, r.alignment, options.tolerance, options.firstTimeOnly);
     r.tempos = std::move(fit.marks);
     r.typicalError = median(fit.errors);
@@ -244,7 +245,7 @@ Result interpret(const Score &score, const Performance &performance, const Optio
                     (options.pedal == Options::Pedals::WhenPlayed && performance.hasPedal);
     if (r.writesPedal)
         r.pedals = fitPedal(score, performance, r.alignment, pedalPart(score, options.part));
-    report(score, performance, r);
+    report(score, r);
     return r;
 }
 

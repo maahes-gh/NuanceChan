@@ -105,10 +105,10 @@ class Window : public QWidget {
     QLabel *summary, *notes, *target, *doneText;
     Chart *chart;
     Check *velocityBox, *tempoBox, *pedalBox;
-    QButtonGroup *tempoChoices;
-    Segments *tempoRow;
+    QButtonGroup *widthChoices, *tempoChoices;
+    Segments *widthRow, *tempoRow;
     Choice *repeatBox, *partBox, *missingPedalBox;
-    QLabel *partLabel, *repeatLabel, *missingPedalLabel, *tempoHint;
+    QLabel *partLabel, *repeatLabel, *missingPedalLabel, *widthHint, *tempoHint;
     Button *goal;
     QPushButton *openButton, *clearButton, *chanButton, *linkButton;
     QWidget *settings, *doneBar;

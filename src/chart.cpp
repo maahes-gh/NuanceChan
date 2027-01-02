@@ -34,7 +34,7 @@ Chart::Chart(QWidget *parent)
     setAccessibleName(say("演奏のテンポとベロシティ", "Tempo and velocity of the performance"));
 }
 
-void Chart::setBars(std::vector<Column> next, int tempoMarks) {
+void Chart::setBars(std::vector<Column> next, int tempoMarks, const QString &wider) {
     marks = tempoMarks;
     const bool same = bars.size() == next.size();
     double bpm = 0, loudness = 0, heard = 0, count = 0;
@@ -71,6 +71,7 @@ void Chart::setBars(std::vector<Column> next, int tempoMarks) {
         }
     }
     bars = std::move(next);
+    widened = wider;
     tempo = scaleFor(low, high);
     velocity = {0, 127, 40};
     message.clear();
@@ -78,11 +79,11 @@ void Chart::setBars(std::vector<Column> next, int tempoMarks) {
     busy.set(0);
     plucks.clear();
     point(-1);
-    setAccessibleName(
-        marks ? QString(say("テンポ記号%1個、ベロシティと照合結果", "Tempo marks: %1. Velocity and matched notes"))
-                    .arg(marks)
-              : say("テンポの試算(保存しません)、ベロシティと照合結果",
-                    "Estimated tempo (not saved), velocity and matched notes"));
+    const auto name = marks ? QString(say("テンポ記号%1個、ベロシティと照合結果",
+                                          "Tempo marks: %1. Velocity and matched notes")).arg(marks)
+                            : say("テンポの試算(保存しません)、ベロシティと照合結果",
+                                  "Estimated tempo (not saved), velocity and matched notes");
+    setAccessibleName(widened.isEmpty() ? name : name + say("。ベロシティの", ". Velocity ") + widened);
     setAccessibleDescription(keys());
     fade.go(1, 200, Ease::Enter);
     unfold.set(0);
@@ -286,7 +287,8 @@ void Chart::paintEvent(QPaintEvent *) {
                            "Estimated tempo (BPM). The tempo of the score is kept."),
                tempo, theme().tempo);
     paintTempo(p, top);
-    paintPanel(p, middle, say("ベロシティ (線は平均、帯は幅)", "Velocity: average line, band shows the range"),
+    paintPanel(p, middle,
+               say("ベロシティ　線は平均、帯は幅　　", "Velocity: average line, band shows the range.  ") + widened,
                velocity, theme().velocity);
     paintVelocity(p, middle);
     paintPanel(p, bottom, say("照合できた音の割合", "Share of matched notes"), {}, {});

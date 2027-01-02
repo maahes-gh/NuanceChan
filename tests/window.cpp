@@ -332,6 +332,8 @@ void museChan() {
     CHECK(fine->isChecked() && words(window).contains(say("短い音", "short notes")));
     const auto chart = part<QWidget>(window, "chart");
     const auto previous = chart->accessibleName();
+    CHECK(smooth->x() < part<QRadioButton>(window, "pace1")->x()); // more detail to the right
+    CHECK(part<QRadioButton>(window, "pace1")->x() < fine->x());
     smooth->setFocus(Qt::TabFocusReason);
     QKeyEvent key(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
     QKeyEvent release(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier);
@@ -428,13 +430,38 @@ void settings() {
     CHECK(goal->isEnabled() &&
           words(window).contains(say("ペダルを再生から外します", "pedal of the score will be silent")));
     pedal->setCurrentIndex(0);
+    CHECK(!part<QRadioButton>(window, "width2")->isEnabled());
     boxes[0]->setChecked(true);
     settle(window);
+
+    // Each step of the dynamics is wider than the one before, and the chart says how far.
+    const auto chart = window.findChild<QWidget *>("chart");
+    const auto width = [&] {
+        static const QRegularExpression numbers(say("を(\\d+)～(\\d+)に", "widened to (\\d+)–(\\d+)"));
+        const auto found = numbers.match(chart->accessibleName());
+        return found.hasMatch() ? found.captured(2).toInt() - found.captured(1).toInt() : 0;
+    };
+    CHECK(width() == 0 && part<QRadioButton>(window, "width0")->isChecked());
+    int last = 0;
+    for (const char *step : {"width1", "width2", "width3"}) {
+        part<QRadioButton>(window, step)->click();
+        settle(window);
+        CHECK(width() > last);
+        last = width();
+        picture(window, QString("8-") + step);
+    }
     goal->click();
     settle(window);
     const auto made = QString::fromStdString(
         openScore(files.at(say("a (演奏).mscz", "a (performance).mscz")))->score->document.text());
     CHECK(made.contains("<velocity>"));
+    Options wide; // the same that the core makes of it
+    wide.widen = 3;
+    wide.tempo = false;
+    wide.pedal = Options::Pedals::Never;
+    const auto score = openScore(files.at("a.mscz"));
+    CHECK(made.toStdString() ==
+          write(*score->score, analyse(*score->score, openPerformance(files.at("b.mid"))->performance, wide), wide));
     CHECK(!made.contains("<visible>0</visible>")); // neither tempo marks nor pedal lines
 }
 
@@ -764,6 +791,7 @@ void language() {
     parts->setCurrentIndex(parts->findText("Left"));
     part<QComboBox>(first, "missingPedal")->setCurrentIndex(1);
     part<QRadioButton>(first, "pace2")->click();
+    part<QRadioButton>(first, "width1")->click();
     settle(first);
 
     // The window that is there after another language was chosen in this one.
@@ -796,6 +824,7 @@ void language() {
     CHECK(part<QComboBox>(*second, "part")->currentText() == "Left");
     CHECK(part<QComboBox>(*second, "missingPedal")->currentIndex() == 1);
     CHECK(part<QRadioButton>(*second, "pace2")->isChecked());
+    CHECK(part<QRadioButton>(*second, "width1")->isChecked());
     CHECK(part<QPushButton>(*second, "goal")->isEnabled());
     CHECK(part<QPushButton>(*second, "updateAvailable")->isVisible());
     second->findChild<QDialog *>()->reject();
@@ -1624,7 +1653,7 @@ void film() {
     };
     {
         Window window;
-        open(window, {840, 680});
+        open(window, {840, 720});
         Film film(window, "write");
         film.wait(500);
         film.bring({score, midi}, part<QWidget>(window, "performance"));
@@ -1635,10 +1664,26 @@ void film() {
         film.wait(2000);
         CHECK(QFile::remove(files.at(say("Evening Walk (演奏).mscz", "Evening Walk (performance).mscz"))));
     }
+    {
+        Window window;
+        open(window, {840, 760});
+        window.take({score, midi});
+        settle(window);
+        Film film(window, "width");
+        film.wait(900);
+        for (const char *step : {"width1", "width2", "width3"}) {
+            film.click(part<QWidget>(window, step), 800);
+            film.wait(1400);
+        }
+        film.wait(600);
+        film.click(part<QWidget>(window, "width0"), 800);
+        film.leave();
+        film.wait(700);
+    }
     QSettings().setValue("dark", false);
     {
         Window window;
-        open(window, {840, 820});
+        open(window, {840, 860});
         files.midi("Evening Walk.mid", text, {.seed = 7, .beat = .62, .rubato = .16, .spread = .03, .pedal = true});
         window.take({score, midi});
         settle(window);
